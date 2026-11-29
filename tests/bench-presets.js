@@ -56,7 +56,7 @@ function optionsOf(e) {
 }
 const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.min(s.length - 1, Math.floor(p * (s.length - 1) + 0.5))] : null; };
 
-function play(kind, game) {
+function play(kind, game, limit) {
   const cfg = PRESET_CFG[kind];
   const eng = CV.aggroEngineOptions(cfg);
   const me = aggro(WASM, { clock: 'real' }), opp = aggro(WASM, { clock: 'real' });
@@ -68,7 +68,7 @@ function play(kind, game) {
   const newStart = () => { fen = STARTS[startIdx++ % STARTS.length]; moves = []; me.ex.clear_hash(); opp.ex.clear_hash(); };
   newStart();
   let flagged = false;
-  while (rows.length < MOVES) {
+  while (rows.length < limit) {
     const text = fen + '|' + moves.join(' ');
     me.pos(text);
     if (me.ex.game_status() !== 0) { newStart(); continue; }
@@ -116,7 +116,7 @@ for (const kind of ONLY) {
   const moves = kind === 'classicNoClock' ? Math.min(MOVES, 20) : MOVES;
   for (let g = 0; g < games; g++) {
     const t0 = Date.now();
-    const r = play(kind, g);
+    const r = play(kind, g, moves);
     all.push(...r.rows.slice(0, moves)); left.push(r.remLeft); if (r.flagged) flagged++;
     process.stderr.write(kind + ' game ' + (g + 1) + ': ' + Math.round((Date.now() - t0) / 1000) + ' s wall, left ' + r.remLeft + ' ms\n');
   }
