@@ -760,13 +760,15 @@ test('2.0.7: CV.AGGRO_MT = false plays exactly like 2.0.6 (the same moves, timin
   // depends on the timers: the same workers, and the same requests in total
   assert.deepStrictEqual(aggroMsgs(off)[0], aggroMsgs(old)[0], 'the main worker got the same commands');
   assert.strictEqual(aggroMsgs(off).length, aggroMsgs(old).length, 'as many AggroChess workers');
-  // 2.0.8: the ranking pass ends on the wall clock (`Date.now() > scanEnd`), so two pages run one after the other can make
-  // one ranking scan more or less (seen on the unchanged 2.0.7 tree in 2 of 6 runs): every other request exactly, the
-  // ranking scans within 2
-  const all = (bg) => aggroMsgs(bg).join(',').split(',').filter((x) => x !== 'analyze').sort().join(',');
-  const scans = (bg) => aggroMsgs(bg).join(',').split(',').filter((x) => x === 'analyze').length;
+  // 2.0.8: the ranking pass and the reply slices end on the wall clock (`Date.now() > scanEnd`, the time left before the
+  // opponent's move), so two pages run one after the other can make a ranking scan or a reply search more or less (seen on
+  // the unchanged 2.0.7 tree in 2 of 6 runs; reply searches under CPU load): every other request exactly, the ponder
+  // workers' ranking scans and reply searches within 2 each (the main worker's commands are compared exactly above)
+  const ponderMsgs = (bg) => aggroMsgs(bg).slice(1).join(',').split(',');
+  const all = (bg) => [...aggroMsgs(bg)[0].split(','), ...ponderMsgs(bg).filter((x) => x !== 'analyze' && x !== 'think')].sort().join(',');
+  const count = (bg, kind) => ponderMsgs(bg).filter((x) => x === kind).length;
   assert.strictEqual(all(off), all(old), 'the same requests in total');
-  assert.ok(Math.abs(scans(off) - scans(old)) <= 2, 'ranking scans ' + scans(off) + ' vs ' + scans(old));
+  for (const kind of ['analyze', 'think']) assert.ok(Math.abs(count(off, kind) - count(old, kind)) <= 2, kind + ' ' + count(off, kind) + ' vs ' + count(old, kind));
   assert.strictEqual(off.workers.filter((w) => w.kind === 'aggromt').length, 0, 'the threaded build is never loaded');
   const d = await off.send({ type: 'aggroDebug' });
   assert.deepStrictEqual([d.aggro.mt.enabled, d.aggro.mt.active, d.aggro.mt.starts], [false, false, 0]);
