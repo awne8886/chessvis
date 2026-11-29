@@ -878,6 +878,7 @@ function aggroMtMain() {
     resolveOuter();
   }, (e) => {
     const why = String((e && e.message) || e);
+    if (eng.gen !== engineGen) { rejectOuter(new Error('the engine was shut down while it started')); return; }   // idle stop: no fallback wanted
     aggroMtTeardown(eng, 'start: ' + why, true);
     console.error('[ChessVision] AggroChess threaded engine did not start (' + why + '); using the single-threaded engine');
     // the 2.0.6 main worker takes over
@@ -891,6 +892,7 @@ function aggroMtMain() {
   const f = { kind: 'aggro', label: 'main', mt: true, mtEngine: eng, slot: 0, role: 'main', dead: false, isReady: false, interruptible: true, steps: true,
     pending: new Map(), inner: null, ttMb: null, gen: 0, searched: new Set(), idleWaiters: [] };
   f.ready = outer;
+  outer.catch(() => {});                                       // a failure is reported to whoever awaits ready
   f.request = (msg, ms) => (f.dead || !f.inner ? Promise.reject(new Error('worker was terminated')) : f.inner.request(msg, ms));
   f.stop = (id) => { if (f.inner) f.inner.stop(id); };
   f.stopAll = (capMs) => (f.inner ? f.inner.stopAll(capMs) : Promise.resolve(true));
@@ -1031,7 +1033,7 @@ async function aggroApplyConfig() {
 async function aggroMainReady() {
   let h = aggroGet();
   for (let i = 0; i < 3; i++) {
-    await h.ready;
+    try { await h.ready; } catch (e) { if (!h.dead) throw e; }  // shut down while it started: a fresh one
     if (!h.dead) return h;
     h = aggroGet();
   }
