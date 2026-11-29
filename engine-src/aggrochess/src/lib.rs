@@ -15,7 +15,7 @@
 //! Reconstructed for ChessVision 2.0.2: the original web package's `lib.rs` was not available, so this file was
 //! rebuilt from the shipped binaries' interface (exports, imports, the wasm name section and their behaviour) on top of
 //! the unchanged AggroChess 4.6.1 sources. It reproduces the shipped engine exactly (see ../README.md for the checks).
-
+#![cfg_attr(target_feature = "atomics", feature(thread_local, stdarch_wasm_atomic_wait))]
 /// Lines the search prints (`info depth ...`); the latest one is kept for the depth in the answers.
 macro_rules! out {
     ($($arg:tt)*) => { $crate::record_info(&format!($($arg)*)) };
@@ -36,10 +36,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const IO_SIZE: usize = 65536;
-static mut IO: [u8; IO_SIZE] = [0; IO_SIZE];
+#[cfg_attr(target_feature = "atomics", thread_local)] static mut IO: [u8; IO_SIZE] = [0; IO_SIZE];
 
 /// The latest `info depth` line of the search.
-static LAST_INFO: Mutex<String> = Mutex::new(String::new());
+#[cfg_attr(target_feature = "atomics", thread_local)] static LAST_INFO: Mutex<String> = Mutex::new(String::new());
 
 pub(crate) fn record_info(s: &str) {
     if s.starts_with("info depth") {
@@ -81,12 +81,12 @@ struct Game {
     prev_plies: usize,
 }
 
-static GAME: Mutex<Option<Game>> = Mutex::new(None);
+#[cfg_attr(target_feature = "atomics", thread_local)] static GAME: Mutex<Option<Game>> = Mutex::new(None);
 
 fn with_game<R>(f: impl FnOnce(&mut Game) -> R) -> R {
     let mut lock = GAME.lock().unwrap();
     let g = lock.get_or_insert_with(|| {
-        search::TT_SIZE_MB.store(32, Ordering::Relaxed);
+        #[cfg(not(target_feature = "atomics"))] search::TT_SIZE_MB.store(32, Ordering::Relaxed); #[cfg(target_feature = "atomics")] crate::mt::game_init();
         let board = Board::default();
         Game { history: vec![board.hash()], board, book: Book { book: None }, prev_plies: 0 }
     });
@@ -370,7 +370,7 @@ pub extern "C" fn think_depth(depth: u32, hard_ms: u32) -> u32 {
 /// empty). Returns the size in use. Call it before the first search.
 #[no_mangle]
 pub extern "C" fn set_tt_mb(mb: u32) -> u32 {
-    with_game(|_| ());
+    with_game(|_| ()); #[cfg(target_feature = "atomics")] if !crate::mt::is_owner() { return search::TT_SIZE_MB.load(Ordering::Relaxed) as u32; }
     let mb = (mb as usize).clamp(1, 256);
     search::TT_SIZE_MB.store(mb, Ordering::Relaxed);
     mb as u32
@@ -480,3 +480,7 @@ pub extern "C" fn last_info() -> u32 {
     let s = LAST_INFO.lock().unwrap().clone();
     write_output(&s)
 }
+
+/// ChessVision 2.0.7: the threaded build (shared memory, Lazy SMP helpers, shared-hash pondering), see src/mt.rs.
+#[cfg(target_feature = "atomics")]
+pub mod mt;

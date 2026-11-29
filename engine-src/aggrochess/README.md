@@ -1,6 +1,6 @@
 # AggroChess 4.6.1 for the web (ChessVision build source)
 
-The source of `engine/aggrochess.wasm` and `engine/aggrochess-simd.wasm`. It is **not** loaded at runtime; it is here so
+The source of `engine/aggrochess.wasm`, `engine/aggrochess-simd.wasm` and (2.0.7) `engine/aggrochess-mt-simd.wasm`. It is **not** loaded at runtime; it is here so
 the shipped binaries can be rebuilt and changed reproducibly (`tools/build-aggrochess.sh`).
 
 AggroChess is by Rinarto Gibson, GPL-3.0 (`LICENSE`): <https://github.com/PhelRin/AggroChess>.
@@ -11,6 +11,7 @@ AggroChess is by Rinarto Gibson, GPL-3.0 (`LICENSE`): <https://github.com/PhelRi
 | --- | --- |
 | `src/search.rs`, `src/eval.rs`, `src/nnue.rs`, `src/book.rs`, `src/matesearch.rs`, `aggro.nnue`, `aggro-ocb.nnue`, `LICENSE` | AggroChess **v4.6.1**, commit `4d7692e955b677e7b3f6ec7a457598c2311685fe` (tag `v4.6.1`), with the changes listed in `upstream.diff` |
 | `src/lib.rs`, `src/web_clock.rs`, `Cargo.toml`, `build.rs` | the web wrapper, **reconstructed** for ChessVision 2.0.2 (see below) |
+| `src/mt.rs` | ChessVision 2.0.7: the threaded build's runtime (slots, Lazy SMP helpers, stop words, the shared table's owner) |
 | `Cargo.lock` | AggroChess v4.6.1's lock file (cozy-chess 0.3.4, polyglot-book-rs 0.1.0), package renamed |
 
 `upstream.diff` lists every change against the upstream files (regenerate it with
@@ -55,3 +56,93 @@ tools/build-aggrochess.sh          # rustc 1.100.0 (pinned), both builds, copied
 
 The build is byte-reproducible (two clean builds give the same files); the sha256 of the shipped files are in
 `engine/NOTICE.txt`.
+
+## The threaded build (2.0.7)
+
+`engine/aggrochess-mt-simd.wasm` runs several instances of AggroChess on **one** shared `WebAssembly.Memory`: the main
+search with Lazy SMP helpers, and the ponder instances on the main search's hash table. It needs `SharedArrayBuffer` in
+the extension's background page (Firefox Nightly with `dom.postMessage.sharedArrayBuffer.bypassCOOP_COEP.insecure.enabled`).
+
+### Toolchain decision (A.1)
+
+The requirements: every worker that runs AggroChess code is a wasm instance on one shared memory with its own stack and
+TLS (R1); a ponder instance returns to its worker's event loop between calls (R2); Lazy SMP helpers exist before the
+search, parked inside wasm (R3); the allocator and std's locks are thread-safe (R4). The spike (`tools/mt-spike/`,
+`tools/mt-spike/run.sh`: a minimal crate and a Node `worker_threads` harness, not shipped) decided it:
+
+* **(a) `wasm32-unknown-unknown` + atomics: chosen.**
+  * Stable Rust 1.100.0 *links* a shared-memory module without `-Z build-std`, but the prebuilt std was compiled without
+    atomics: its `Mutex`, `Condvar` and `RwLock` are `std/src/sys/sync/*/no_threads.rs` (no locking at all;
+    `Condvar::wait` panics) and the allocator takes no lock, so R4 fails; rustc also warns that `+atomics` there "is not
+    stably supported" and "being phased out". So std is rebuilt: **pinned nightly-2026-11-20** (rustc 1.102.0-nightly
+    6905905bb 2026-11-19) with `rust-src`, `-Z build-std=std,panic_abort`, `-C target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128`,
+    link args `--shared-memory --import-memory --max-memory=2147483648 --export=__wasm_init_tls --export=__tls_size
+    --export=__tls_align --export=__stack_pointer --export=__tls_base` (rust-lld accepts all of them; the output exports
+    those five, and std's locks become `sys/sync/*/futex.rs` on `memory.atomic.wait32/notify`).
+  * Evidence (spike output, Node 22, 1 + 4 instances on one memory): every instance has its own stack and TLS (a
+    `thread_local!` counter and a `#[thread_local]` static give 10, 20, 30, 40 per slot; the TLS initial value is copied
+    for each); two helpers parked in `memory.atomic.wait32` both wake on one `memory.atomic.notify` (0.3 ms); 4 instances
+    x 10^5 rounds of `Vec` alloc / fill / check / free plus a push under a shared `Mutex` every 64th round: 0 corrupted
+    blocks, no deadlock, exactly 6252 entries in the shared vector.
+  * What the disassembly showed and the runtime follows: the start function (`__wasm_init_memory`) initialises the data
+    once (an atomic flag) and gives **only that first instance** a TLS block; every other instance starts with
+    `__tls_base = 0` and with the same `__stack_pointer` as the first. `__wasm_init_tls` only copies `.tdata`: the
+    `.tbss` part of a TLS block must already be zero.
+* **(b) `wasm32-wasip1-threads`: rejected.** It builds on stable, but `__stack_pointer` / `__tls_base` are only set inside
+  `wasi_thread_start` from the pthread block that `pthread_create` allocated in *another* instance (`thread-spawn`
+  import), and the thread is torn down when that function returns. A ponder instance created by JavaScript and called
+  through exports (R2) would have no stack and no TLS of its own; keeping it alive would mean a wasm-side message loop
+  that never returns, the opposite of R2. It also needs a WASI shim for six imports. Not pursued further.
+
+### Slots, stacks, TLS (A.3)
+
+Slot 0 is the main search, slots 1-6 Lazy SMP helpers, slots 7-13 ponder instances (`MAX_SLOTS` = 16). Set-up order:
+
+* slot 0 (the first instance): `mt_layout()` (addresses of the control words, the bootstrap stacks and the TLS area),
+  then `mt_slot_init(0, 0)`; it keeps the static TLS block of the start function and the linker's 16 MiB stack, whose
+  free part is filled with the high-water pattern `0xA5`;
+* slot k > 0, before any other export: `__stack_pointer = BOOT_STACKS + (k+1) * 64 KiB` (a bootstrap stack in the static
+  data), `__wasm_init_tls(TLS_AREA + k * 128 KiB)` (zero memory; the crate's TLS block is 65 912 bytes), then
+  `top = mt_slot_init(k, stack bytes)` (allocates the slot's stack, `CV.AGGRO_SLOT_STACK_MB`, filled with `0xA5`), then
+  `__stack_pointer = top`, then `mt_set_role`. An instance never ends alone, so a slot's blocks are never reused.
+
+The control words (`CTL`, a static array: in the initial memory, so a JavaScript view made at start stays valid when the
+memory grows) hold per slot: the stop word, the run word, the helper state, the stack's base / size / high-water mark.
+
+### Per-instance and per-search state (A.5)
+
+Audit of every `static`, `static mut`, `OnceLock` and `thread_local!` of the crate and every store to one (2.0.7):
+
+| State | Where | Threaded build |
+| --- | --- | --- |
+| `IO`, `LAST_INFO`, `GAME` | lib.rs | `#[thread_local]` (per instance) |
+| `LAST_NOW`, `NEXT_POLL` | web_clock.rs | `#[thread_local]` |
+| `GAME_SACS`, `LAST_SAC_AGO`, `LAST_SCORE`, `LAST_OBJ`, `LAST_SWINDLE`, `LAST_PV`, `INF_CARRY`, `NUM_THREADS` | search.rs | `#[thread_local]` (only the searching instance reads them; helpers never do) |
+| `TAL_MODE`, `DEEP` (search.rs), `NOISE`, `NOISE_SEED`, `ENGINE_COLOR`, `AGGRESSION` (eval.rs), `CONTEMPT`, `SACRIFICE_BONUS`, `SWINDLE`, `BEAUTIFUL_MATES` (search.rs) | | per-search context (`mt::SearchCtx`): each instance has its own; a Lazy SMP helper uses the one of the search it works for, so it sees the per-depth `TAL_MODE` flips and `analyze()`'s switches exactly as a native helper thread sees the globals. `analyze()` switching personality / swindles / beautiful mates off affects only its own instance |
+| `GLOBAL_TT`, `TT_SIZE_MB` | search.rs | shared on purpose; only the owner (the main instance) sets the size, clears the table, and ages it (see below) |
+| `ROOT_FILTER`, `MATE_PROBES`, `EVAL_DUMP*`, `BOOK`, `KNOWN`, `NET`, `OCB`, `AVX2`, `NEVER`, `M` (noprune) | | shared: never written in the web build (or a counter / write-once `OnceLock`) |
+| ~60 tuning atomics (`SAC_FLOOR`, `RESCUE_*`, `TAL_LOOK*` ...), `KING_CLAMP`, `OUT_SCALE`, `OCB_NET_ON` | | shared: the same value in every instance, never written at run time (book.rs writes three of them in a `#[cfg(test)]` test only) |
+| `PARENT_STOP` (search.rs), `PAWN_CACHE` (eval.rs) | | already `thread_local!` |
+
+**Line-neutral.** The single-threaded builds embed panic locations (file:line:column), so a line inserted anywhere in
+search.rs changes their bytes (checked). Every change is therefore on its original line (a
+`#[cfg_attr(target_feature = "atomics", thread_local)]` before a static; a pair of `#[cfg(not(..))]` / `#[cfg(..)]`
+declarations on one line), new code is in `src/mt.rs` or at the end of a file, and `tools/build-aggrochess.sh` still
+gives `engine/aggrochess.wasm` and `engine/aggrochess-simd.wasm` byte for byte.
+
+### Lazy SMP without std::thread (A.2)
+
+Upstream's helper loop body in `search_position_inner` is unchanged (start depth `1 + t % 2`, `aspiration`, the stop
+check). Only its `std::thread::Builder` is replaced, on the same line, by `mt::HelperBuilder`: `spawn` hands the closure
+to a parked helper instance (compare-and-swap of its state word, the job in a shared slot, `memory.atomic.notify`) or
+drops it when no helper is parked (the search never waits for a helper to start; the helpers used are
+`min(threads - 1, parked)`), and `join` waits until the helper reported done and parks it again. Nothing outlives the
+search. The helper instances run `helper_main(slot)` once and never return; their JavaScript workers are started with the
+main one (`engine/aggro-mt-worker.js`, role `helper`).
+
+### The shared table (Part 2)
+
+Only the owner (role main) may resize (`set_tt_mb`), clear (`clear_hash`) or age (`new_search` at the start of a search)
+the table; a ponder instance stores with the current age and never bumps it, so dozens of ponder slices per move do not
+age the main tree out (the replacement rule is `old_depth - 8 * age_diff`). A private table (`mt_private_tt`) serves a
+ponder instance's warm-up, the isolation test and, optionally, the ranking scans.
