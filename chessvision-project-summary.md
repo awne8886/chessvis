@@ -1,6 +1,6 @@
 # ChessVision: project context
 
-**What it is.** A Firefox (Manifest V2) extension, now version 2.0.7, that plays against chess.com bots automatically. It reads the board from the page, asks a local engine for a move, and plays it with synthetic pointer events. Two engines are available: Stockfish (wasm lite NNUE, with an asm fallback; optional pondering pool and threaded build since 1.8.0) and AggroChess (a small Tal-style wasm engine). Maia-3 was removed in 1.7.8 (file size). There is an on-page panel with the settings. It only runs on pages listed in `allowed-pages.txt`. The author runs it on Firefox for Android.
+**What it is.** A Firefox (Manifest V2) extension, now version 2.0.8, that plays against chess.com bots automatically. It reads the board from the page, asks a local engine for a move, and plays it with synthetic pointer events. Two engines are available: Stockfish (wasm lite NNUE, with an asm fallback; optional pondering pool and threaded build since 1.8.0) and AggroChess (a small Tal-style wasm engine). Maia-3 was removed in 1.7.8 (file size). There is an on-page panel with the settings. It only runs on pages listed in `allowed-pages.txt`. The author runs it on Firefox for Android.
 
 **Architecture (keep this separation).**
 - **Page scripts (`content.js`, `overlay.js`):** DOM reading and the panel only.
