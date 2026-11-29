@@ -22,16 +22,16 @@ use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 
 /// Percentage applied to the king danger *the engine* inflicts on its opponent.
 /// 100 = objective, 180 = default ("Tal mode", tuned for playing humans).
-pub static AGGRESSION: AtomicI32 = AtomicI32::new(220);
+#[cfg(not(target_feature = "atomics"))] pub static AGGRESSION: AtomicI32 = AtomicI32::new(220); #[cfg(target_feature = "atomics")] pub static AGGRESSION: crate::mt::Ctx<AtomicI32> = crate::mt::Ctx(|c| &c.aggression);
 /// King clamp bonus (a pawn of ours on the 6th rank against the enemy king), personality
 /// layer, at the default aggression. 0 = off.
 pub static KING_CLAMP: AtomicI32 = AtomicI32::new(45);
 /// 0 = white, 1 = black, 2 = no engine side (fully symmetric evaluation).
-pub static ENGINE_COLOR: AtomicU8 = AtomicU8::new(2);
+#[cfg(not(target_feature = "atomics"))] pub static ENGINE_COLOR: AtomicU8 = AtomicU8::new(2); #[cfg(target_feature = "atomics")] pub static ENGINE_COLOR: crate::mt::Ctx<AtomicU8> = crate::mt::Ctx(|c| &c.engine_color);
 
 /// Evaluation noise amplitude in centipawns (used by the Skill Level option).
-pub static NOISE: AtomicI32 = AtomicI32::new(0);
-pub static NOISE_SEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(not(target_feature = "atomics"))] pub static NOISE: AtomicI32 = AtomicI32::new(0); #[cfg(target_feature = "atomics")] pub static NOISE: crate::mt::Ctx<AtomicI32> = crate::mt::Ctx(|c| &c.noise);
+#[cfg(not(target_feature = "atomics"))] pub static NOISE_SEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); #[cfg(target_feature = "atomics")] pub static NOISE_SEED: crate::mt::Ctx<std::sync::atomic::AtomicU64> = crate::mt::Ctx(|c| &c.noise_seed);
 
 pub fn set_engine_color(color: Option<Color>) {
     let v = match color {

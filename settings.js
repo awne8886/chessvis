@@ -42,6 +42,8 @@
     aggroPonderMs: 1500,      // ms of pondering per opponent move
     aggroPonderHashMb: 32,    // hash table of each ponder worker in MB (32 = the engine's own size; lower fits more workers on a phone)
     aggroPonderWorkers: 1,    // ponder workers working through the opponent's moves together (~50 MiB each; capped by the CPU count)
+    aggroThreads: 1,          // 2.0.7: search threads of the main AggroChess search (Lazy SMP); above 1 only with SharedArrayBuffer
+    aggroHashMb: 32,          // 2.0.7: the main hash table in MB (32 = 2.0.6); with shared pondering the one table of every instance
     aggroShowEval: false,     // show a short evaluation line while the opponent is thinking
     aggroVerify: false,       // compare the engine's position with the page's (warn only)
 
@@ -103,6 +105,8 @@
     sfPonderHashMb: [4, 64, 4],
     sfThreads: [1, 7, 1],            // 2.0.6: 7 (was 4); the effective count is still capped at cores - 1
     sfHashMb: [16, 256, 16],
+    aggroThreads: [1, 7, 1],         // 2.0.7: the effective count is capped at cores - 1, and 1 without SharedArrayBuffer
+    aggroHashMb: [16, 256, 16],      // 2.0.7: capped further by the shared memory's maximum (CV.aggroHashCap)
     ponderMaxMs: [1000, 30000, 500],
     saveSacrificeThreshold: [1, 20, 1],
     maxSavedGames: [5, 200, 1],
@@ -404,6 +408,105 @@
   // 2.0.6 (A3): on a `late` / `miss` the main search may wait until the ponder workers it just stopped answered readyok,
   // at most this long (0 = 2.0.5: `go` at once). See the 2.0.6 changelog for the measurement behind the value.
   CV.SF_MAIN_WAIT_STOP_MS = 0;
+
+  // ---- 2.0.7: threaded AggroChess on one shared memory (pure; used by background.js) ----
+  // CV.AGGRO_MT = false: 2.0.6 exactly (the threaded build is never loaded; separate ponder workers).
+  CV.AGGRO_MT = true;
+  // Ponder instances on the main search's shared memory and table (Part 2). Default from tests/bench-aggro-shared.js
+  // (see the 2.0.7 changelog).
+  CV.AGGRO_SHARED_PONDER = true;
+  // Stack of every slot but the main one (MiB). See the 2.0.7 changelog (A.4) for the measured high-water marks.
+  CV.AGGRO_SLOT_STACK_MB = 16;
+  // Shared memory maxima to try, largest first (MiB). The phone's Firefox may refuse to reserve a large one.
+  CV.AGGRO_MT_MAX_MEMORY_MB = [2048, 1024, 512];
+  // `late` with shared pondering: the ponder search on exactly the move played is stopped and its last completed depth
+  // played when it reached CV.AGGRO_PARTIAL_MIN_DEPTH (as with JSPI since 2.0.2); false = it is stopped and the main search
+  // starts on the table it filled. See the 2.0.7 changelog (tests/bench-aggro-shared.js) for the choice.
+  CV.AGGRO_MT_HARVEST = true;
+  // Ranking scans of shared-hash pondering on a private table of this many MB per ponder instance (0 = the shared table).
+  CV.AGGRO_MT_SCAN_PRIVATE_MB = 0;
+  // Every Lazy SMP helper must have parked within this after its start, and a stopped instance of the shared engine must
+  // have answered within this (ms); otherwise the whole engine is shut down and the 2.0.6 workers take over.
+  CV.AGGRO_MT_HELPER_PARK_MS = 5000;
+  CV.AGGRO_MT_RETIRE_MS = 2000;
+  // Slots: 0 = main, 1-6 = Lazy SMP helpers, 7-13 = ponder instances.
+  CV.AGGRO_MT_HELPER_SLOT0 = 1;
+  CV.AGGRO_MT_PONDER_SLOT0 = 7;
+
+  // The memory import of a WebAssembly binary: { initial, maximum, shared } in 64 KiB pages (maximum null = none), or
+  // null when the module imports no memory (or the bytes are not a module). Only the import section is read.
+  CV.wasmMemoryImport = function (bytes) {
+    try {
+      const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      if (b.length < 8 || b[0] !== 0 || b[1] !== 0x61 || b[2] !== 0x73 || b[3] !== 0x6d) return null;
+      let p = 8;
+      const leb = () => { let r = 0, s = 0, x; do { x = b[p++]; r += (x & 0x7f) * 2 ** s; s += 7; } while (x & 0x80); return r; };
+      const name = () => { const n = leb(); p += n; };
+      const limits = () => { const f = b[p++]; const initial = leb(); const maximum = f & 1 ? leb() : null; return { initial, maximum, shared: !!(f & 2) }; };
+      while (p < b.length) {
+        const id = b[p++], size = leb(), end = p + size;
+        if (id === 2) {
+          for (let n = leb(); n > 0; n--) {
+            name(); name();
+            const kind = b[p++];
+            if (kind === 0) leb();
+            else if (kind === 1) { p++; limits(); }
+            else if (kind === 2) return limits();
+            else if (kind === 3) { p += 2; }
+            else return null;
+          }
+          return null;
+        }
+        p = end;
+      }
+      return null;
+    } catch (e) { return null; }
+  };
+
+  // Search threads of the main AggroChess search (Lazy SMP), like CV.sfThreadCount: the setting (1-7), at most
+  // max(1, hardwareConcurrency - 1), 1 without SharedArrayBuffer.
+  CV.aggroThreadCount = function (setting, hardwareConcurrency, sabOk) {
+    const lim = CV.LIMITS.aggroThreads;
+    const want = Math.min(lim[1], Math.max(lim[0], Math.round(Number(setting)) || lim[0]));
+    if (!sabOk) return 1;
+    const hc = Math.floor(Number(hardwareConcurrency));
+    const cap = Number.isFinite(hc) && hc > 0 ? Math.min(lim[1], Math.max(1, hc - 1)) : 1;
+    return Math.min(want, cap);
+  };
+
+  // Is the threaded AggroChess wanted? CV.AGGRO_MT on, SharedArrayBuffer usable, and either more than one search thread
+  // or shared-hash pondering on (with pondering wanted at all).
+  CV.aggroMtWanted = function ({ mtOn, sabOk, failed, threads, sharedPonder, ponder } = {}) {
+    if (!mtOn || !sabOk || failed) return false;
+    return (Number(threads) || 1) > 1 || (!!sharedPonder && !!ponder);
+  };
+
+  // The shared memory a configuration needs at its peak (MiB): the main table, the slots' stacks (16 MiB static for the
+  // main one, CV.AGGRO_SLOT_STACK_MB for each other slot), the look / rescue / quick-look tables a deep-mode search
+  // (hard limit >= 4 s: the main search, and a ponder slice of CV.PONDER_DEEPEN_MAX_SLICE_MS) allocates one after the
+  // other (search.rs: at most a 64 MiB rescue table or a 16 MiB look table + an 8 MiB quick one alive at a time; 80 is
+  // counted), ~3 MiB of histories per searcher (each Lazy SMP helper and ponder instance), and the module's own data +
+  // heap (base). Returns { needMb, candidatesMb, maxMb }: the candidate maxima (CV.AGGRO_MT_MAX_MEMORY_MB, capped by the
+  // module's declared maximum) that fit, largest first, and the largest (null if none fits).
+  CV.aggroMtMemoryPlan = function ({ hashMb, helpers, ponders, stackMb, moduleMaxMb, baseMb, candidatesMb } = {}) {
+    const h = Math.max(1, Number(hashMb) || 32), nh = Math.max(0, Number(helpers) || 0), np = Math.max(0, Number(ponders) || 0);
+    const st = Math.max(1, Number(stackMb) || CV.AGGRO_SLOT_STACK_MB);
+    const base = Number(baseMb) || 40;
+    const needMb = Math.ceil(base + h + 80 + nh * (st + 3) + np * (st + 3 + 80));
+    const cap = Number(moduleMaxMb) || Infinity;
+    const list = (candidatesMb || CV.AGGRO_MT_MAX_MEMORY_MB).map((m) => Math.min(m, cap)).filter((m, i, a) => a.indexOf(m) === i).sort((a, b) => b - a);
+    const fit = list.filter((m) => m >= needMb);
+    return { needMb, candidatesMb: fit, maxMb: fit.length ? fit[0] : null };
+  };
+
+  // The largest main table (MiB, a multiple of 16 within LIMITS.aggroHashMb) that fits a shared memory of maxMb next to
+  // everything else of the configuration (the memory never shrinks, so the setting is capped by it).
+  CV.aggroHashCap = function (maxMb, plan) {
+    const lim = CV.LIMITS.aggroHashMb;
+    const other = CV.aggroMtMemoryPlan({ ...(plan || {}), hashMb: 1 }).needMb - 1;
+    const room = Math.floor(((Number(maxMb) || 0) - other) / lim[2]) * lim[2];
+    return Math.max(lim[0], Math.min(lim[1], room));
+  };
 
   // The time cap of a Stockfish search (ms, 0 = none): the smaller of the user's cap (sfMaxMs) and the clock budget (soft),
   // ignoring whichever is 0 / unusable. The clock budget is already <= remaining / 4 (clock.js).

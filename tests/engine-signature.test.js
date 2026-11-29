@@ -22,10 +22,40 @@ for (const file of BUILDS) {
   });
 }
 
+// 2.0.7 (A.7): the threaded build (shared memory, src/mt.rs) at Threads 1, no helpers and no ponder instances, searches
+// exactly like the single-threaded builds: the depth-8 signature here, and the 145-step --diff battery with the fake
+// clock (answers and js_now / js_random calls; tests/bench-engines.js --diff) at three clock steps.
+const MT = 'engine/aggrochess-mt-simd.wasm';
+test(MT + ' (threaded) at Threads 1: depth-8 signature', () => {
+  const s = signature(MT, 8, { threads: 1 });
+  assert.strictEqual(s.moves.join(' '), SIG8.moves);
+  assert.strictEqual(s.nodes, SIG8.nodes);
+});
+test(MT + ': the timed answers of the SIMD build (fake clock, answers and js_now / js_random calls)', () => {
+  const outs = ['engine/aggrochess-simd.wasm', MT].map((file) => {
+    const e = aggro(file, { clock: 'fake', step: 0.037 });
+    const r = [];
+    e.pos('r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1|');
+    r.push(e.think(40), e.analyze(25), e.thinkClock(30, 60), e.ponder(), e.analyzeFloor(12, 3));
+    e.pos('e2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 d7d5 e4d5 f6d5 g5f7 e8f7 d1f3 f7e6 b1c3 c6b4');
+    r.push(e.think(60), e.analyze(25), String(e.see('c3d5')), e.thinkDepth(7, 3000));
+    return r.join(' | ') + ' | calls ' + e.calls.now + '/' + e.calls.rnd;
+  });
+  assert.strictEqual(outs[1], outs[0]);
+});
+test(MT + ': the threaded exports and the shared-memory import', () => {
+  const bytes = fs.readFileSync(path.join(ROOT, MT));
+  const names = WebAssembly.Module.exports(new WebAssembly.Module(bytes)).map((e) => e.name);
+  for (const n of ['__wasm_init_tls', '__tls_size', '__tls_align', '__stack_pointer', 'mt_layout', 'mt_slot_init', 'mt_set_role', 'helper_main',
+    'set_threads', 'mt_private_tt', 'mt_stack_scan', 'mt_stack_ok', 'mt_helpers_parked']) assert.ok(names.includes(n), MT + ' exports ' + n);
+  const lim = require('./_load').load().wasmMemoryImport(bytes);
+  assert.ok(lim && lim.shared && lim.maximum === 32768, JSON.stringify(lim));
+});
+
 test('the exports the worker and the benchmarks use are there', () => {
-  for (const file of BUILDS) {
+  for (const file of [...BUILDS, MT]) {
     const names = WebAssembly.Module.exports(new WebAssembly.Module(fs.readFileSync(path.join(ROOT, file)))).map((e) => e.name);
-    for (const n of ['memory', 'io_ptr', 'io_size', 'set_position', 'think', 'think_clock', 'think_depth', 'analyze', 'legal_moves', 'fen',
+    for (const n of [...(file === MT ? [] : ['memory']), 'io_ptr', 'io_size', 'set_position', 'think', 'think_clock', 'think_depth', 'analyze', 'legal_moves', 'fen',
       'game_status', 'in_check', 'side_to_move', 'ponder_move', 'move_see', 'is_book_move', 'clear_hash', 'set_tt_mb', 'last_info',
       'analyze_floor', 'think_floor']) {
       assert.ok(names.includes(n), file + ' exports ' + n);

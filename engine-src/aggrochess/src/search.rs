@@ -26,12 +26,12 @@ pub const MATE_BOUND: i32 = MATE - 1000;
 pub const CLOCK_POLL_NODES: u64 = 256;
 
 pub static TT_SIZE_MB: AtomicUsize = AtomicUsize::new(128);
-pub static NUM_THREADS: AtomicUsize = AtomicUsize::new(1);
+#[cfg_attr(target_feature = "atomics", thread_local)] pub static NUM_THREADS: AtomicUsize = AtomicUsize::new(1);
 /// Draw score penalty (centipawns) from the engine's point of view.
-pub static CONTEMPT: AtomicI32 = AtomicI32::new(50);
+#[cfg(not(target_feature = "atomics"))] pub static CONTEMPT: AtomicI32 = AtomicI32::new(50); #[cfg(target_feature = "atomics")] pub static CONTEMPT: crate::mt::Ctx<AtomicI32> = crate::mt::Ctx(|c| &c.contempt);
 /// 0..=20. 20 = full strength. Lower levels limit nodes and add evaluation noise.
 /// Root bonus (centipawns) for moves that give up material. 0 = off.
-pub static SACRIFICE_BONUS: AtomicI32 = AtomicI32::new(300);
+#[cfg(not(target_feature = "atomics"))] pub static SACRIFICE_BONUS: AtomicI32 = AtomicI32::new(300); #[cfg(target_feature = "atomics")] pub static SACRIFICE_BONUS: crate::mt::Ctx<AtomicI32> = crate::mt::Ctx(|c| &c.sacrifice_bonus);
 /// A sacrifice only gets the bonus if its line scores at least this much.
 pub static SAC_FLOOR: AtomicI32 = AtomicI32::new(-310);
 pub static SKILL: AtomicI32 = AtomicI32::new(20);
@@ -257,7 +257,7 @@ impl TranspositionTable {
 
 static GLOBAL_TT: RwLock<Option<Arc<TranspositionTable>>> = RwLock::new(None);
 
-pub fn get_global_tt(mb: usize) -> Arc<TranspositionTable> {
+pub fn get_global_tt(mb: usize) -> Arc<TranspositionTable> { #[cfg(target_feature = "atomics")] if let Some(t) = crate::mt::tt_override(mb) { return t; }
     if let Ok(lock) = GLOBAL_TT.read() {
         if let Some(tt) = lock.as_ref() {
             if tt.mb() == mb {
@@ -276,7 +276,7 @@ pub fn get_global_tt(mb: usize) -> Arc<TranspositionTable> {
     tt
 }
 
-pub fn clear_global_tt() {
+pub fn clear_global_tt() { #[cfg(target_feature = "atomics")] if crate::mt::clear_tt_override() { return; }
     if let Ok(lock) = GLOBAL_TT.read() {
         if let Some(tt) = lock.as_ref() {
             tt.clear();
@@ -686,11 +686,11 @@ impl SacParams {
 
 /// Sacrifices AggroChess has already made in the current game, by colour (worked out from the
 /// game's moves by the UCI layer, with the same rule the match statistics use).
-pub static GAME_SACS: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
+#[cfg_attr(target_feature = "atomics", thread_local)] pub static GAME_SACS: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
 /// Score of the engine's previous search in this game (its own point of view).
-pub static LAST_SCORE: AtomicI32 = AtomicI32::new(0);
+#[cfg_attr(target_feature = "atomics", thread_local)] pub static LAST_SCORE: AtomicI32 = AtomicI32::new(0);
 /// The same without the sacrifice bonus: what the engine objectively thought of its last move.
-pub static LAST_OBJ: AtomicI32 = AtomicI32::new(0);
+#[cfg_attr(target_feature = "atomics", thread_local)] pub static LAST_OBJ: AtomicI32 = AtomicI32::new(0);
 /// Every game should have a sacrifice: until AggroChess has made one, its appetite grows with
 /// every move, and faster when the game is already decided.
 pub static SAC_PRESSURE: AtomicBool = AtomicBool::new(true);
@@ -716,7 +716,7 @@ pub static CHAIN_MOVES: AtomicI32 = AtomicI32::new(2);
 /// ...but only while the sacrifice is working: our previous search scored at least this.
 pub static CHAIN_MIN: AtomicI32 = AtomicI32::new(50);
 /// Own moves since each side's latest sacrifice in the game (set by the UCI layer).
-pub static LAST_SAC_AGO: [AtomicI32; 2] = [AtomicI32::new(1000), AtomicI32::new(1000)];
+#[cfg_attr(target_feature = "atomics", thread_local)] pub static LAST_SAC_AGO: [AtomicI32; 2] = [AtomicI32::new(1000), AtomicI32::new(1000)];
 
 fn chain_bonus() -> i32 {
     let c = CHAIN_BONUS.load(Ordering::Relaxed);
@@ -980,7 +980,7 @@ pub static MATE_NET: AtomicBool = AtomicBool::new(true);
 /// pruned, a boxed-in king facing mate is searched deeper, and a sacrificial check or king
 /// attack at the root that failed a quick test gets a full second look. These cost too much
 /// search speed to use all the time; when already in trouble, a hidden resource is worth more.
-pub static TAL_MODE: AtomicBool = AtomicBool::new(false);
+#[cfg(not(target_feature = "atomics"))] pub static TAL_MODE: AtomicBool = AtomicBool::new(false); #[cfg(target_feature = "atomics")] pub static TAL_MODE: crate::mt::Ctx<AtomicBool> = crate::mt::Ctx(|c| &c.tal_mode);
 pub static TAL_MODE_BELOW: AtomicI32 = AtomicI32::new(-150);
 
 /// The cheap mating-net guards (no futility/late-move pruning of quiet moves, no razoring,
@@ -1001,7 +1001,7 @@ pub static NET_ALWAYS: AtomicBool = AtomicBool::new(true);
 /// and endgame search changes) are for long thinks, where the positions they are about can
 /// actually be searched out. With little time per move the search is exactly 4.1's, which
 /// keeps fast-game strength where it was.
-pub static DEEP: AtomicBool = AtomicBool::new(false);
+#[cfg(not(target_feature = "atomics"))] pub static DEEP: AtomicBool = AtomicBool::new(false); #[cfg(target_feature = "atomics")] pub static DEEP: crate::mt::Ctx<AtomicBool> = crate::mt::Ctx(|c| &c.deep);
 /// Thinking time per move (ms of the hard limit) from which deep mode is on.
 pub static DEEP_MIN_MS: AtomicI32 = AtomicI32::new(4000);
 
@@ -2604,8 +2604,8 @@ pub fn iterative_deepening(
 /// limit. A sacrifice found by the timed part is kept, and shown, as long as the open-ended
 /// search has nothing better.
 pub static INFINITE_LOOK_MS: AtomicI32 = AtomicI32::new(30_000);
-static INF_CARRY: std::sync::Mutex<Option<(i32, Vec<Move>)>> = std::sync::Mutex::new(None);
-static LAST_PV: std::sync::Mutex<Vec<Move>> = std::sync::Mutex::new(Vec::new());
+#[cfg_attr(target_feature = "atomics", thread_local)] static INF_CARRY: std::sync::Mutex<Option<(i32, Vec<Move>)>> = std::sync::Mutex::new(None);
+#[cfg_attr(target_feature = "atomics", thread_local)] static LAST_PV: std::sync::Mutex<Vec<Move>> = std::sync::Mutex::new(Vec::new());
 
 pub fn search_position(
     board: &Board,
@@ -2659,7 +2659,7 @@ fn search_position_inner(
     PARENT_STOP.with(|p| *p.borrow_mut() = Some(Arc::clone(&gui_stop)));
     LAST_SWINDLE.store(false, Ordering::Relaxed);
     let tt = get_global_tt(TT_SIZE_MB.load(Ordering::Relaxed));
-    tt.new_search();
+    #[cfg(not(target_feature = "atomics"))] tt.new_search(); #[cfg(target_feature = "atomics")] crate::mt::new_search(&tt);
     let mut limits = limits;
     let skill = SKILL.load(Ordering::Relaxed).clamp(0, 20);
     if skill < 20 {
@@ -2817,7 +2817,7 @@ fn search_position_inner(
         let tt = Arc::clone(&tt);
         let stop = Arc::clone(&stop);
         let nodes = Arc::clone(&nodes);
-        let builder = std::thread::Builder::new().stack_size(64 * 1024 * 1024);
+        #[cfg(not(target_feature = "atomics"))] let builder = std::thread::Builder::new().stack_size(64 * 1024 * 1024); #[cfg(target_feature = "atomics")] let builder = crate::mt::HelperBuilder::new();
         handles.push(builder.spawn(move || {
             let mut s = Searcher::new(tt, stop, nodes, false);
             s.sac = sac;
@@ -3449,14 +3449,14 @@ fn swindle_pick(
 }
 
 /// Play for traps when clearly worse (between these scores, in centipawns). Analysis turns it off.
-pub static SWINDLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+#[cfg(not(target_feature = "atomics"))] pub static SWINDLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true); #[cfg(target_feature = "atomics")] pub static SWINDLE: crate::mt::Ctx<std::sync::atomic::AtomicBool> = crate::mt::Ctx(|c| &c.swindle);
 /// Whether the last search picked a swindle move.
-pub static LAST_SWINDLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg_attr(target_feature = "atomics", thread_local)] pub static LAST_SWINDLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const SWINDLE_MIN: i32 = 150;
 const SWINDLE_MAX: i32 = 2500;
 
 /// Prefer sacrificial mates over the fastest one ("finish beautifully"). Analysis turns it off.
-pub static BEAUTIFUL_MATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+#[cfg(not(target_feature = "atomics"))] pub static BEAUTIFUL_MATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true); #[cfg(target_feature = "atomics")] pub static BEAUTIFUL_MATES: crate::mt::Ctx<std::sync::atomic::AtomicBool> = crate::mt::Ctx(|c| &c.beautiful_mates);
 
 /// A self-contained node-limited search for data generation: its own TT, one thread, no
 /// personality tricks at the root beyond what the global settings say. Iterates until

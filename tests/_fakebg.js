@@ -4,6 +4,11 @@
 // first legal move in sorted order, its PV continues that way, MultiPV lines rank the sorted legal moves.
 // Fake AggroChess: answers think after the requested ms with the same "best" move and depth = ms / 10; 'ready' comes
 // opts.aggroStartMs after init (instantiate + warm-up of a real worker: ~30-60 ms in Node).
+// Fake threaded AggroChess (2.0.7, opts.mt): engine/aggro-mt-worker.js's protocol on the real shared memory the background
+// makes: the main slot reports a layout, helpers park by writing their state word (1), searches answer like the fake
+// AggroChess and end early when their slot's stop word reaches their id (as the engine does at its clock checks).
+// opts.mtFail: { start: role (that role's start fails), noPark: true (helpers never park), trap: role (its first think
+// is a fatal error), ignoreStop: role (its searches ignore the stop word) }.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -59,7 +64,7 @@ function makeBackground(opts = {}) {
   const log = [];                            // every UCI command sent to a Stockfish worker: { w, cmd }
   class FakeWorker {
     constructor(url) {
-      this.url = String(url); this.kind = /aggro/.test(this.url) ? 'aggro' : 'sf'; this.dead = false; this.id = workers.length;
+      this.url = String(url); this.kind = /aggro-mt-worker/.test(this.url) ? 'aggromt' : /aggro/.test(this.url) ? 'aggro' : 'sf'; this.dead = false; this.id = workers.length;
       this.pos = null; this.search = null; this.multipv = 1; this.msgs = [];
       workers.push(this);
       // 2.0.4: opts.missing = engine files that are not in the package (tools/package.sh --lean): the worker fails to load
@@ -68,8 +73,42 @@ function makeBackground(opts = {}) {
     }
     emit(data) { if (!this.dead && this.onmessage) this.onmessage({ data }); }
     postMessage(m) { if (this.dead || this.missing) return; setTimeout(() => { if (!this.dead) this.handle(m); }, 0); }
-    terminate() { this.dead = true; if (this.search) { clearTimeout(this.search.timer); clearTimeout(this.search.mt); } }
-    handle(m) { if (this.kind === 'sf') this.sf(m); else this.aggro(m); }
+    terminate() { this.dead = true; this.terminated = (this.terminated || 0) + 1; if (this.search) { clearTimeout(this.search.timer); clearTimeout(this.search.mt); } for (const t of (this.running || new Map()).values()) { clearTimeout(t.timer); clearInterval(t.poll); } }
+    handle(m) { if (this.kind === 'sf') this.sf(m); else if (this.kind === 'aggromt') this.aggroMt(m); else this.aggro(m); }
+    aggroMt(m) {
+      const fail = opts.mtFail || {};
+      if (m.type === 'init') {
+        this.msgs.push('init');
+        this.role = m.role; this.slot = m.slot;
+        const L = m.role === 'main' ? { version: 1, maxSlots: 16, ctl: 1024, ctlRows: 6, bootStacks: 65536, bootStack: 65536, tlsArea: 2097152, tlsMax: 131072 } : m.layout;
+        this.ctl = new Int32Array(m.memory.buffer, L.ctl, L.ctlRows * L.maxSlots); this.L = L;
+        if (fail.start === m.role) { setTimeout(() => this.emit({ type: 'error', fatal: true, message: 'fake: start failed' }), 1); return; }
+        setTimeout(() => {
+          this.emit({ type: 'ready', how: 'module', mt: true, role: m.role, slot: m.slot, warmMs: 1, steps: true, interruptible: m.role !== 'helper', layout: L });
+          if (m.role === 'helper' && !fail.noPark) Atomics.store(this.ctl, 2 * L.maxSlots + m.slot, 1);
+        }, opts.aggroStartMs || 0);
+        return;
+      }
+      if (m.type === 'stop') { this.msgs.push('stop'); return; }
+      if (m.type === 'config') { this.msgs.push('config'); this.threads = m.threads; if (m.hashMb) this.hashMb = m.hashMb; this.emit({ type: 'config', id: m.id, threads: m.threads, hashMb: m.hashMb, helpersParked: 0, memoryBytes: 0 }); return; }
+      if (m.type === 'stats') { this.emit({ type: 'stats', id: m.id, memoryBytes: 123, helpersParked: 0, helpersUsed: 0, stacks: { 0: 1000 }, lastInfo: '' }); return; }
+      if (m.type === 'think') {
+        this.msgs.push('think');
+        if (fail.trap === this.role && !this.trapped) { this.trapped = true; setTimeout(() => this.emit({ type: 'error', id: m.id, fatal: true, message: 'fake: unreachable' }), 2); return; }
+        const posOf = (x) => CV.replayUci(x.fen || CV.STANDARD_START_FEN, x.moves || []).pos;
+        const ms = m.soft || m.ms, b = best(posOf(m)), t0 = Date.now();
+        this.thinks = (this.thinks || 0) + 1;
+        const answer = (stopped) => this.emit({ type: 'bestmove', id: m.id, uci: b, san: b, score: '0', depth: Math.max(1, Math.floor((stopped ? Date.now() - t0 : ms) / 10)), sacrifice: false, stopped, firstDepth: 1 });
+        this.running = this.running || new Map();
+        const t = { timer: null, poll: null };
+        const end = (stopped) => { clearTimeout(t.timer); clearInterval(t.poll); this.running.delete(m.id); if (!this.dead) answer(stopped); };
+        t.timer = setTimeout(() => end(false), ms);
+        if (fail.ignoreStop !== this.role) t.poll = setInterval(() => { if (Atomics.load(this.ctl, this.slot) >= m.id) { this.stopsSeen = (this.stopsSeen || 0) + 1; end(true); } }, 1);
+        this.running.set(m.id, t);
+        return;
+      }
+      this.aggro(m);                                         // position / analyze / ponderMove / clear: as the fake AggroChess
+    }
     sf(m) {
       if (m && m.type === 'sfinit') {                       // 2.0.2: only with opts.wasm (a fake WebAssembly); which loader it was given
         this.init = m;
@@ -152,12 +191,25 @@ function makeBackground(opts = {}) {
   let handler = null;
   // opts.wasm (2.0.2): a fake WebAssembly + fetch, so the Stockfish build choice (relaxed SIMD probe, shared module) runs;
   // { relaxed: validate() answer for the relaxed probe, failRsimd: the relaxed build's worker fails to start }
+  // opts.mt (2.0.7): fetching the threaded AggroChess build gives its real bytes (its shared-memory import is read from them)
+  const mtBytes = opts.mt ? fs.readFileSync(path.join(ROOT, 'engine', 'aggrochess-mt-simd.wasm')) : null;
   const fakeWasm = opts.wasm ? {
     WebAssembly: { validate: (b) => (b.length === 37 ? !!opts.wasm.relaxed : true), compileStreaming: async () => ({ fake: 'module' }), compile: async () => ({ fake: 'module' }), Module: function Module() {} },
-    fetch: async () => ({ arrayBuffer: async () => new ArrayBuffer(8) }),
+    fetch: async (u) => ({ arrayBuffer: async () => (mtBytes && /aggrochess-mt/.test(String(u)) ? mtBytes.buffer.slice(mtBytes.byteOffset, mtBytes.byteOffset + mtBytes.byteLength) : new ArrayBuffer(8)) }),
   } : {};
   // opts.sab (2.0.4): SharedArrayBuffer, Atomics and a WebAssembly whose Memory can be shared, so CV.sabSupport passes
   const sab = opts.sab ? { SharedArrayBuffer, Atomics, WebAssembly: { Memory: WebAssembly.Memory } } : {};
+  // opts.realMt (2.0.7): the REAL threaded AggroChess (engine/aggro-mt-worker.js in worker_threads on a real shared memory,
+  // tests/_aggro-mt.js) with the real WebAssembly; every other worker stays fake
+  const realMt = opts.realMt ? (() => {
+    const { nodeWorker } = require('./_aggro-mt');
+    const Real = function (url) {
+      if (/aggro-mt-worker\.js/.test(String(url))) { const w = nodeWorker(path.join(ROOT, String(url))); workers.push(Object.assign(w, { url: String(url), kind: 'aggromt', real: true })); return w; }
+      return new FakeWorker(url);
+    };
+    return { Worker: Real, WebAssembly, SharedArrayBuffer, Atomics,
+      fetch: async (u) => ({ arrayBuffer: async () => { const b = fs.readFileSync(path.join(ROOT, String(u))); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); } }) };
+  })() : {};
   const ctx = vm.createContext({
     ...sab,
     ...fakeWasm,
@@ -169,6 +221,7 @@ function makeBackground(opts = {}) {
     clearTimeout, setInterval, clearInterval,
     navigator: { hardwareConcurrency: opts.cores || 4 },
     Worker: FakeWorker,
+    ...realMt,
     browser: { runtime: { getURL: (p) => p, getManifest: () => ({ version: 'test' }), onMessage: { addListener(fn) { handler = fn; } }, onConnect: { addListener(fn) { connectHandlers.push(fn); } } },
       storage: opts.storage || makeStorage() },
   });
