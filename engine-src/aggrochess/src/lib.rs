@@ -43,7 +43,7 @@ const IO_SIZE: usize = 65536;
 
 pub(crate) fn record_info(s: &str) {
     if s.starts_with("info depth") {
-        *LAST_INFO.lock().unwrap() = s.to_string();
+        *LAST_INFO.lock().unwrap() = s.to_string(); #[cfg(target_feature = "atomics")] crate::mt::log_info(s);
     }
 }
 

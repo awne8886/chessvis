@@ -67,8 +67,7 @@ fn ctl(row: usize, k: usize) -> &'static AtomicI32 {
     &CTL[row * MAX_SLOTS + k]
 }
 
-// helper states (CTL row 2)
-const H_NONE: i32 = 0;
+// helper states (CTL row 2; 0 = no helper on that slot)
 const H_PARKED: i32 = 1;
 const H_CLAIMED: i32 = 2;
 const H_READY: i32 = 3;
@@ -480,4 +479,30 @@ pub fn game_init() {
 #[no_mangle]
 pub extern "C" fn mt_memory_bytes() -> u32 {
     (core::arch::wasm32::memory_size(0) * 65536) as u32
+}
+
+// ---------------------------------------------------------------------------
+// Benchmarks: every `info depth` line of this instance's searches (time to depth), not only the last one
+// ---------------------------------------------------------------------------
+
+#[thread_local]
+static INFO_LOG: RefCell<String> = RefCell::new(String::new());
+
+pub fn log_info(s: &str) {
+    let mut l = INFO_LOG.borrow_mut();
+    if l.len() < 60_000 {
+        l.push_str(s);
+        l.push('\n');
+    }
+}
+
+/// The `info depth` lines since the last call, one per line (written to the I/O buffer; returns the length).
+#[no_mangle]
+pub extern "C" fn mt_info_log() -> u32 {
+    let s = std::mem::take(&mut *INFO_LOG.borrow_mut());
+    let b = s.as_bytes();
+    let n = b.len().min(crate::io_size() as usize);
+    // SAFETY: the I/O buffer of this instance, as lib.rs's write_output
+    unsafe { core::slice::from_raw_parts_mut(crate::io_ptr(), n).copy_from_slice(&b[..n]) };
+    n as u32
 }
