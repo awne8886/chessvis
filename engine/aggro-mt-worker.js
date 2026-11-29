@@ -30,6 +30,27 @@ function write(s) {
   return b.length;
 }
 const read = (n) => dec.decode(new Uint8Array(memory.buffer, ex.io_ptr(), n).slice());
+
+// 2.0.8: run-time engine options, as in engine/aggro-worker.js (reset_options first, then the five, then the developer
+// knobs). In this build most values are shared by every instance: only the main instance (the owner) stores those; a
+// ponder instance stores only its per-instance ones (the per-search context) and reads the shared ones back.
+const OPTION_NAMES = ['deep_min_ms', 'tal_look_min_ms', 'pressure_start', 'after_sac_bonus', 'rescue_tt_mb'];
+function applyOptions(values) {
+  const set = (name, v) => ex.set_option(write(name + ' ' + v)) === 1;
+  const get = (name) => ex.get_option(write(name));
+  ex.reset_options();
+  const v = values || {};
+  const rejected = [];
+  for (const n of OPTION_NAMES) if (v[n] !== undefined && v[n] !== null && !set(n, v[n])) rejected.push(n);
+  const dev = {};
+  if (Array.isArray(v.dev) && v.dev.length) {
+    set('aggro_dev', 1);
+    for (const [n, x] of v.dev) { if (set(n, x)) dev[n] = get(n); else rejected.push(n); }
+  }
+  const applied = {};
+  for (const n of OPTION_NAMES) applied[n] = get(n);
+  return { optionsSupported: true, applied, dev, rejected };
+}
 const posText = (m) => (m.fen ? m.fen + '|' : '') + (m.moves || []).join(' ');
 
 function positionInfo() {
@@ -77,6 +98,8 @@ function init(m) {
     ex.__stack_pointer.value = top;
     ex.mt_set_role(role === 'helper' ? 1 : 2);
   }
+  // 2.0.8: options before the warm-up and the first search (a helper uses the context of the search it works for)
+  const optionsResult = role !== 'helper' && m.options ? applyOptions(m.options) : null;
   if (role === 'helper') {
     postMessage({ type: 'ready', how: 'module', mt: true, role, slot, warmMs: 0 });
     ex.helper_main(slot);                        // parks; never returns (the engine is shut down as a whole)
@@ -90,7 +113,7 @@ function init(m) {
   if (role === 'ponder') ex.mt_private_tt(-1); else ex.clear_hash();
   ex.set_position(write(''));
   postMessage({ type: 'ready', how: 'module', mt: true, role, slot, warmMs: Math.round(performance.now() - t0), steps: true, interruptible: true,
-    layout: L, tlsSize: ex.__tls_size.value });
+    layout: L, tlsSize: ex.__tls_size.value, optionsSupported: true, options: optionsResult });
 }
 
 function handle(m) {
@@ -117,6 +140,9 @@ function handle(m) {
     ex.clear_hash();
     if (role !== 'main') ex.set_position(write(''));
     postMessage({ type: 'cleared', id: m.id });
+  } else if (m.type === 'options') {
+    // 2.0.8: between searches (this worker runs one message at a time)
+    postMessage({ type: 'options', id: m.id, ...applyOptions(m.values) });
   } else if (m.type === 'think') {
     ex.set_position(write(posText(m)));
     if (role === 'main' && !m.keepLog) ex.mt_info_log();          // the info lines of this search only (firstDepth)
@@ -125,8 +151,9 @@ function handle(m) {
     // 2.0.7 (ponder stats): the main search's depth at its first info line (how much the table already knew)
     let firstDepth;
     if (role === 'main' && !m.keepLog && out[2] !== 'book') { const l = /info depth (\d+)/.exec(read(ex.mt_info_log())); firstDepth = l ? +l[1] : undefined; }
-    if (out[0] === 'none') postMessage({ type: 'bestmove', id: m.id, uci: null, stopped: r.stopped });
-    else postMessage({ type: 'bestmove', id: m.id, uci: out[0], san: out[1], score: out[2], depth: parseInt(out[3], 10) || 0, sacrifice: out[4] === '1', swindle: out[5] === '1', stopped: r.stopped, firstDepth });
+    const deep = out[2] === 'book' ? 0 : ex.get_option(write('deep'));     // 2.0.8: 1 when this search ran in deep mode
+    if (out[0] === 'none') postMessage({ type: 'bestmove', id: m.id, uci: null, stopped: r.stopped, deep });
+    else postMessage({ type: 'bestmove', id: m.id, uci: out[0], san: out[1], score: out[2], depth: parseInt(out[3], 10) || 0, sacrifice: out[4] === '1', swindle: out[5] === '1', stopped: r.stopped, firstDepth, deep });
   } else if (m.type === 'config') {
     // 2.0.7, main only, while nothing searches: Lazy SMP threads and the table size (a new size = an empty table)
     const threads = m.threads !== undefined ? ex.set_threads(Number(m.threads) || 1) : undefined;

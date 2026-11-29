@@ -760,8 +760,15 @@ test('2.0.7: CV.AGGRO_MT = false plays exactly like 2.0.6 (the same moves, timin
   // depends on the timers: the same workers, and the same requests in total
   assert.deepStrictEqual(aggroMsgs(off)[0], aggroMsgs(old)[0], 'the main worker got the same commands');
   assert.strictEqual(aggroMsgs(off).length, aggroMsgs(old).length, 'as many AggroChess workers');
-  const all = (bg) => aggroMsgs(bg).join(',').split(',').sort().join(',');
+  // 2.0.8: the ranking pass and the reply slices end on the wall clock (`Date.now() > scanEnd`, the time left before the
+  // opponent's move), so two pages run one after the other can make a ranking scan or a reply search more or less (seen on
+  // the unchanged 2.0.7 tree in 2 of 6 runs; reply searches under CPU load): every other request exactly, the ponder
+  // workers' ranking scans and reply searches within 2 each (the main worker's commands are compared exactly above)
+  const ponderMsgs = (bg) => aggroMsgs(bg).slice(1).join(',').split(',');
+  const all = (bg) => [...aggroMsgs(bg)[0].split(','), ...ponderMsgs(bg).filter((x) => x !== 'analyze' && x !== 'think')].sort().join(',');
+  const count = (bg, kind) => ponderMsgs(bg).filter((x) => x === kind).length;
   assert.strictEqual(all(off), all(old), 'the same requests in total');
+  for (const kind of ['analyze', 'think']) assert.ok(Math.abs(count(off, kind) - count(old, kind)) <= 2, kind + ' ' + count(off, kind) + ' vs ' + count(old, kind));
   assert.strictEqual(off.workers.filter((w) => w.kind === 'aggromt').length, 0, 'the threaded build is never loaded');
   const d = await off.send({ type: 'aggroDebug' });
   assert.deepStrictEqual([d.aggro.mt.enabled, d.aggro.mt.active, d.aggro.mt.starts], [false, false, 0]);
@@ -869,6 +876,79 @@ test('2.0.7: a ponder slot stopped while it still starts is freed once ready and
   assert.ok(bg2.workers.filter((w) => w.kind === 'aggromt').every((w) => w.terminated === 1));
   const r = await bg2.send({ type: 'analyze', engine: 'aggro', fen: START, startFen: START, moves: ['e2e4', 'e7e5'], ms: 40, ponder: true, aggroThreads: 1 });
   assert.ok(r.uci && !r.error, 'the 2.0.6 worker plays on');
+});
+
+// ---- 2.0.8: engine options reach every AggroChess worker; no search runs with other options ----
+const BULLET_OPTS = { aggroDeepMinMs: 1300, aggroLookMinMs: 1300, aggroPressureStart: 10, aggroAfterSacBonus: 120, aggroRescueTtMb: 16, aggroDevOptions: '' };
+const DEFAULT_OPTS = { aggroDeepMinMs: 4000, aggroLookMinMs: 4000, aggroPressureStart: 20, aggroAfterSacBonus: 60, aggroRescueTtMb: 64, aggroDevOptions: '' };
+const BULLET_KEY = JSON.stringify({ deep_min_ms: 1300, tal_look_min_ms: 1300, pressure_start: 10, after_sac_bonus: 120, rescue_tt_mb: 16 });
+async function optionsGame(bg, extra) {
+  // 4 moves at the defaults, 4 with the bullet values, 4 with the defaults again (+ developer knobs for the last 2)
+  const seen = [];
+  const mark = () => bg.workers.filter((w) => /aggro/.test(w.kind)).map((w) => (w.thinkOpts || []).length);
+  const marks = [];
+  for (const [opts, n] of [[DEFAULT_OPTS, 4], [BULLET_OPTS, 4], [DEFAULT_OPTS, 2], [{ ...DEFAULT_OPTS, aggroDevOptions: 'x_contempt 80' }, 2]]) {
+    await sleep(30);                                     // requests posted before the change are handled (and counted) first
+    marks.push(mark());
+    seen.push(...await aggroGame(bg, { ...extra, aggroOpts: opts }, { moves: n }));
+  }
+  await sleep(30);
+  marks.push(mark());
+  return { seen, marks };
+}
+// every search after the k-th change ran with that change's options (a worker refreshed before its next search)
+function checkOptions(bg, marks, kinds) {
+  const want = ['null', BULLET_KEY, 'null', null];       // null: the developer-knob key, checked by content
+  const ws = bg.workers.filter((w) => kinds.includes(w.kind));
+  let searches = 0;
+  for (let phase = 0; phase < 4; phase++) {
+    for (const w of ws) {
+      const i = bg.workers.filter((x) => /aggro/.test(x.kind)).indexOf(w);
+      const to = marks[phase + 1][i];
+      if (to === undefined) continue;                      // the worker did not exist yet at the end of this phase
+      const from = marks[phase][i] || 0;
+      for (const k of (w.thinkOpts || []).slice(from, to)) {
+        searches++;
+        if (want[phase] !== null) assert.strictEqual(k, want[phase], 'phase ' + phase + ', worker ' + w.id + ' (' + (w.role || w.kind) + ')');
+        else assert.ok(/"dev":\[\["x_contempt","80"\]\]/.test(k), 'phase 3: ' + k);
+      }
+    }
+  }
+  return searches;
+}
+
+test('2.0.8: engine options (2.0.6 workers): nothing sent at the defaults; init / options message otherwise; no search with stale options', async () => {
+  const bg = makeBackground({ stepMs: 2 });
+  const { seen, marks } = await optionsGame(bg, {});
+  assert.ok(seen.every((x) => x.uci && !x.error), JSON.stringify(seen));
+  const ws = bg.workers.filter((w) => w.kind === 'aggro');
+  const searches = checkOptions(bg, marks, ['aggro']);
+  assert.ok(searches >= 20, 'searches checked: ' + searches);
+  // the first phase (defaults) sent no options at all: workers made then have no init options and got no options message before the change
+  const early = ws.filter((w, i) => marks[1][i] !== undefined);
+  assert.ok(early.length >= 2 && early.every((w) => w.initOptions === null), 'workers started at the defaults have the 2.0.7 init');
+  assert.ok(ws.some((w) => w.msgs.includes('options')), 'live workers were refreshed with an options message');
+  assert.ok(ws.some((w) => w.initOptions && JSON.stringify(w.initOptions) === BULLET_KEY), 'a worker started during the bullet phase got the options in its init');
+  const d = await bg.send({ type: 'aggroDebug' });
+  assert.strictEqual(d.options.key, 'custom');
+  assert.strictEqual(JSON.stringify(d.options.wanted.dev), '[["x_contempt","80"]]');
+  assert.strictEqual(d.options.optionsSupported, true);
+  assert.ok(d.options.changes === 3 && d.options.sent >= 3 && d.options.mainKeyCurrent, JSON.stringify(d.options));
+});
+
+test('2.0.8: engine options on the threaded engine: main and ponder slots get them (helpers do not), stale slots are refreshed before a search', async () => {
+  const bg = makeBackground({ stepMs: 2, sab: true, wasm: { relaxed: false }, mt: true, cores: 8 });
+  const { seen, marks } = await optionsGame(bg, { aggroThreads: 4, aggroHashMb: 32 });
+  assert.ok(seen.every((x) => x.uci && !x.error), JSON.stringify(seen));
+  const mt = bg.workers.filter((w) => w.kind === 'aggromt');
+  assert.ok(mt.some((w) => w.role === 'ponder') && mt.filter((w) => w.role === 'helper').length === 3);
+  const searches = checkOptions(bg, marks, ['aggromt']);
+  assert.ok(searches >= 20, 'searches checked: ' + searches);
+  assert.ok(mt.filter((w) => w.role === 'helper').every((w) => w.initOptions === null && !w.msgs.includes('options')), 'helpers never get options');
+  assert.ok(mt.find((w) => w.role === 'main').msgs.includes('options'), 'the main instance was refreshed');
+  assert.ok(mt.every((w) => !w.terminated), 'no instance terminated');
+  const d = await bg.send({ type: 'aggroDebug' });
+  assert.ok(d.options.mainKeyCurrent && d.aggro.mt.active, JSON.stringify(d.options));
 });
 
 run();

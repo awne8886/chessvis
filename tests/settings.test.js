@@ -174,4 +174,85 @@ test('2.0.7: the shared-memory plan picks the largest maximum that fits; the has
   assert.strictEqual(CV.aggroHashCap(150, { helpers: 3, ponders: 0 }), 16, 'nothing left: the smallest');
 });
 
+// ---- 2.0.8: engine options and presets ----
+test('2.0.8: the five engine settings default to AggroChess\'s own values and are sanitized, exported and imported', () => {
+  const d = CV.DEFAULTS;
+  assert.deepStrictEqual([d.aggroDeepMinMs, d.aggroLookMinMs, d.aggroPressureStart, d.aggroAfterSacBonus, d.aggroRescueTtMb, d.aggroDevOptions], [4000, 4000, 20, 60, 64, '']);
+  assert.deepStrictEqual(CV.LIMITS.aggroDeepMinMs, [500, 10000, 100]);
+  assert.deepStrictEqual(CV.LIMITS.aggroLookMinMs, [500, 10000, 100]);
+  assert.deepStrictEqual(CV.LIMITS.aggroPressureStart, [1, 60, 1]);
+  assert.deepStrictEqual(CV.LIMITS.aggroAfterSacBonus, [0, 300, 10]);
+  assert.deepStrictEqual(CV.LIMITS.aggroRescueTtMb, [4, 64, 4]);
+  assert.deepStrictEqual(CV.sanitize({ aggroDeepMinMs: 1234, aggroLookMinMs: 99999, aggroPressureStart: 0, aggroAfterSacBonus: 125, aggroRescueTtMb: 3, aggroDevOptions: 'x_sacbonus 400\nnope' }),
+    { aggroDeepMinMs: 1200, aggroLookMinMs: 10000, aggroPressureStart: 1, aggroAfterSacBonus: 130, aggroRescueTtMb: 4, aggroDevOptions: 'x_sacbonus 400' });
+  assert.deepStrictEqual(CV.sanitize({ aggroDevOptions: 42 }), { aggroDevOptions: '' }, 'not text: off');
+  const cfg = CV.applyAggroPreset({ ...CV.DEFAULTS }, 'bullet');
+  cfg.aggroDevOptions = 'x_contempt 80';
+  const r = CV.importSettings(CV.exportSettings(cfg));
+  assert.ok(r.ok);
+  for (const k of CV.AGGRO_OPTION_KEYS) assert.strictEqual(r.values[k], cfg[k], k);
+});
+
+test('2.0.8: the presets are frozen and change only their keys', () => {
+  assert.ok(Object.isFrozen(CV.AGGRO_PRESETS) && Object.isFrozen(CV.AGGRO_PRESETS.bullet) && Object.isFrozen(CV.AGGRO_PRESETS.classic));
+  assert.deepStrictEqual({ ...CV.AGGRO_PRESETS.bullet }, { aggroUseClock: true, thinkMs: 1000, aggroDeepMinMs: 1300, aggroLookMinMs: 1300, aggroPressureStart: 10, aggroAfterSacBonus: 120, aggroRescueTtMb: 16 });
+  assert.deepStrictEqual({ ...CV.AGGRO_PRESETS.classic }, { aggroUseClock: true, thinkMs: 4000, aggroDeepMinMs: 4000, aggroLookMinMs: 4000, aggroPressureStart: 20, aggroAfterSacBonus: 60, aggroRescueTtMb: 64 });
+  for (const p of Object.values(CV.AGGRO_PRESETS)) assert.deepStrictEqual(CV.sanitize(p), { ...p }, 'every preset value is within its limits');
+  const user = { ...CV.DEFAULTS, humanize: false, minDelay: 0, maxDelay: 150, aggroPonderWorkers: 4, engine: 'aggro', sfThreads: 3, depth: 14, aggroUseClock: false, thinkMs: 2500, aggroDevOptions: 'x_sacbonus 400' };
+  for (const name of ['bullet', 'classic']) {
+    const out = CV.applyAggroPreset(user, name);
+    assert.notStrictEqual(out, user, 'a new object');
+    for (const k of Object.keys(user)) {
+      if (k in CV.AGGRO_PRESETS[name]) assert.strictEqual(out[k], CV.AGGRO_PRESETS[name][k], name + ' ' + k);
+      else assert.strictEqual(out[k], user[k], name + ' keeps ' + k);
+    }
+  }
+  assert.strictEqual(user.thinkMs, 2500, 'the input is not changed');
+  assert.deepStrictEqual(CV.applyAggroPreset(user, 'nope'), user);
+  assert.deepStrictEqual(CV.applyAggroPreset(user, '__proto__'), user);
+});
+
+test('2.0.8: aggroPresetOf is derived from the values', () => {
+  assert.strictEqual(CV.aggroPresetOf(CV.DEFAULTS), 'custom', 'the defaults (2.0.7) are neither preset');
+  const b = CV.applyAggroPreset(CV.DEFAULTS, 'bullet'), c = CV.applyAggroPreset(CV.DEFAULTS, 'classic');
+  assert.strictEqual(CV.aggroPresetOf(b), 'bullet');
+  assert.strictEqual(CV.aggroPresetOf(c), 'classic');
+  assert.strictEqual(CV.aggroPresetOf({ ...b, humanize: false, aggroPonderWorkers: 5 }), 'bullet', 'other keys do not matter');
+  for (const k of Object.keys(CV.AGGRO_PRESETS.bullet)) {
+    const moved = { ...b, [k]: typeof b[k] === 'boolean' ? !b[k] : b[k] + CV.LIMITS[k][2] };
+    assert.strictEqual(CV.aggroPresetOf(moved), 'custom', 'moving ' + k);
+  }
+  assert.strictEqual(CV.aggroPresetOf({ thinkMs: 4000 }), 'classic', 'missing keys = defaults');
+  assert.strictEqual(CV.AGGRO_PRESET_LABELS[CV.aggroPresetOf(b)], 'Bullet Tal');
+});
+
+test('2.0.8: developer knobs text: parse, normalise, limits', () => {
+  const r = CV.parseAggroDevOptions('x_sacbonus 400\n  X_Contempt=80 ; swindle off, # comment\nx_bad value\nfoo 1\nx_sacbonus -500 # again');
+  assert.deepStrictEqual(r.list, [['x_sacbonus', '-500'], ['x_contempt', '80'], ['swindle', 'off']]);
+  assert.strictEqual(r.text, 'x_sacbonus -500\nx_contempt 80\nswindle off');
+  assert.deepStrictEqual(r.errors, ['x_bad value', 'foo 1']);
+  assert.deepStrictEqual(CV.parseAggroDevOptions(r.text).list, r.list, 'the normalised text parses to the same list');
+  assert.deepStrictEqual(CV.parseAggroDevOptions(undefined), { list: [], text: '', errors: [] });
+  assert.deepStrictEqual(CV.parseAggroDevOptions('x_a 1234567890').errors, ['x_a 1234567890'], 'at most 9 digits');
+  const many = Array.from({ length: 50 }, (_, i) => 'x_k' + i + ' ' + i).join('\n');
+  const m = CV.parseAggroDevOptions(many);
+  assert.strictEqual(m.list.length, CV.AGGRO_DEV_MAX); assert.strictEqual(m.errors.length, 50 - CV.AGGRO_DEV_MAX);
+});
+
+test('2.0.8: aggroEngineOptions: nothing at the defaults, the engine names otherwise, a stable key', () => {
+  assert.deepStrictEqual(CV.aggroEngineOptions(CV.DEFAULTS), { values: null, key: 'default' });
+  assert.deepStrictEqual(CV.aggroEngineOptions({}), { values: null, key: 'default' });
+  assert.deepStrictEqual(CV.aggroEngineOptions({ ...CV.DEFAULTS, thinkMs: 4000, humanize: false }), { values: null, key: 'default' }, 'only the five + the knobs count');
+  assert.deepStrictEqual(CV.aggroEngineOptions(CV.applyAggroPreset(CV.DEFAULTS, 'classic')), { values: null, key: 'default' }, 'classic = the engine defaults');
+  const b = CV.aggroEngineOptions(CV.applyAggroPreset(CV.DEFAULTS, 'bullet'));
+  assert.deepStrictEqual(b.values, { deep_min_ms: 1300, tal_look_min_ms: 1300, pressure_start: 10, after_sac_bonus: 120, rescue_tt_mb: 16 });
+  assert.strictEqual(b.key, JSON.stringify(b.values));
+  assert.strictEqual(CV.aggroEngineOptions({ ...CV.applyAggroPreset(CV.DEFAULTS, 'bullet'), minDelay: 0 }).key, b.key);
+  const d = CV.aggroEngineOptions({ aggroDevOptions: 'x_contempt 80' });
+  assert.deepStrictEqual(d.values, { deep_min_ms: 4000, tal_look_min_ms: 4000, pressure_start: 20, after_sac_bonus: 60, rescue_tt_mb: 64, dev: [['x_contempt', '80']] });
+  assert.notStrictEqual(d.key, 'default');
+  assert.deepStrictEqual(CV.aggroEngineOptions({ aggroDeepMinMs: 'junk' }), { values: null, key: 'default' }, 'unusable values are ignored');
+  assert.strictEqual(CV.aggroEngineOptions({ aggroDeepMinMs: 99999 }).values.deep_min_ms, 10000, 'clamped');
+});
+
 run();

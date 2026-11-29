@@ -44,6 +44,13 @@
     aggroPonderWorkers: 1,    // ponder workers working through the opponent's moves together (~50 MiB each; capped by the CPU count)
     aggroThreads: 1,          // 2.0.7: search threads of the main AggroChess search (Lazy SMP); above 1 only with SharedArrayBuffer
     aggroHashMb: 32,          // 2.0.7: the main hash table in MB (32 = 2.0.6); with shared pondering the one table of every instance
+    // 2.0.8: engine tuning (set in every AggroChess worker at run time; the defaults are AggroChess's own = 2.0.7)
+    aggroDeepMinMs: 4000,     // hard limit (ms) from which deep mode is on (Tal's look's companions: forcing lines, mate prover, rescue, fortress)
+    aggroLookMinMs: 4000,     // hard limit (ms) from which Tal's look runs
+    aggroPressureStart: 20,   // full move from which the sacrifice appetite grows until AggroChess has sacrificed in the game
+    aggroAfterSacBonus: 60,   // sacrifice bonus once AggroChess has already sacrificed in the game
+    aggroRescueTtMb: 64,      // hash (MB) of the rescue look's search for each move it checks
+    aggroDevOptions: '',      // 2.0.8, experimental: upstream's AGGRO_DEV knobs, "x_name value" per line ('' = off)
     aggroShowEval: false,     // show a short evaluation line while the opponent is thinking
     aggroVerify: false,       // compare the engine's position with the page's (warn only)
 
@@ -107,6 +114,11 @@
     sfHashMb: [16, 256, 16],
     aggroThreads: [1, 7, 1],         // 2.0.7: the effective count is capped at cores - 1, and 1 without SharedArrayBuffer
     aggroHashMb: [16, 256, 16],      // 2.0.7: capped further by the shared memory's maximum (CV.aggroHashCap)
+    aggroDeepMinMs: [500, 10000, 100],   // 2.0.8
+    aggroLookMinMs: [500, 10000, 100],
+    aggroPressureStart: [1, 60, 1],
+    aggroAfterSacBonus: [0, 300, 10],
+    aggroRescueTtMb: [4, 64, 4],
     ponderMaxMs: [1000, 30000, 500],
     saveSacrificeThreshold: [1, 20, 1],
     maxSavedGames: [5, 200, 1],
@@ -138,6 +150,8 @@
         out[k] = !!v;
       } else if (k === 'overlayX' || k === 'overlayY') {
         out[k] = Number.isFinite(Number(v)) && v !== null ? Number(v) : null;
+      } else if (k === 'aggroDevOptions') {
+        out[k] = CV.parseAggroDevOptions(v).text;     // 2.0.8: only well-formed lines are kept
       }
     }
     return out;
@@ -598,6 +612,70 @@
     let think = Math.max(floor, Math.min(max, Math.round(Number(thinkMs)) || 1000));
     if (spent) think = Math.max(floor, think - spent);
     return { ms: Math.min(max, Math.max(think, extra)) };
+  };
+
+  // ---- 2.0.8: AggroChess engine options and the two presets (pure; settings, panel, background) ----
+  // The five settings set five engine values in every AggroChess worker at run time (lib.rs set_option); the engine's own
+  // defaults (= 2.0.7) are the settings' defaults. A preset changes only the keys it lists.
+  CV.AGGRO_OPTION_MAP = Object.freeze({ aggroDeepMinMs: 'deep_min_ms', aggroLookMinMs: 'tal_look_min_ms', aggroPressureStart: 'pressure_start',
+    aggroAfterSacBonus: 'after_sac_bonus', aggroRescueTtMb: 'rescue_tt_mb' });
+  CV.AGGRO_OPTION_KEYS = Object.freeze([...Object.keys(CV.AGGRO_OPTION_MAP), 'aggroDevOptions']);
+  CV.AGGRO_PRESETS = Object.freeze({
+    // "Bullet Tal": the long-think features from 1.3 s of hard limit. With the clock, hard = min(remaining / 8, 3 x 1000), so
+    // deep mode runs until about 10.4 s are left; below 10 s the low-time rule (remaining / 15) switches it off by itself.
+    bullet: Object.freeze({ aggroUseClock: true, thinkMs: 1000, aggroDeepMinMs: 1300, aggroLookMinMs: 1300, aggroPressureStart: 10, aggroAfterSacBonus: 120, aggroRescueTtMb: 16 }),
+    // "Classic (4 s)": AggroChess's own values; with the clock hard = min(remaining / 8, 12 000) (deep while >= 32 s are
+    // left), without a readable clock think(4000) = a 4-second deep think.
+    classic: Object.freeze({ aggroUseClock: true, thinkMs: 4000, aggroDeepMinMs: 4000, aggroLookMinMs: 4000, aggroPressureStart: 20, aggroAfterSacBonus: 60, aggroRescueTtMb: 64 }),
+  });
+  CV.AGGRO_PRESET_LABELS = Object.freeze({ bullet: 'Bullet Tal', classic: 'Classic (4 s)', custom: 'Custom' });
+
+  // A new cfg with the preset's keys only (unknown name: an unchanged copy).
+  CV.applyAggroPreset = function (cfg, name) {
+    const p = Object.prototype.hasOwnProperty.call(CV.AGGRO_PRESETS, name) ? CV.AGGRO_PRESETS[name] : null;
+    return { ...(cfg || {}), ...(p || {}) };
+  };
+  // 'bullet' | 'classic' | 'custom', from the values (never stored: moving any of these sliders shows Custom).
+  CV.aggroPresetOf = function (cfg) {
+    const c = { ...CV.DEFAULTS, ...(cfg || {}) };
+    for (const name of Object.keys(CV.AGGRO_PRESETS)) {
+      const p = CV.AGGRO_PRESETS[name];
+      if (Object.keys(p).every((k) => c[k] === p[k])) return name;
+    }
+    return 'custom';
+  };
+
+  // Experimental (2.0.8): upstream's hidden AGGRO_DEV knobs (`x_*` and `swindle`; engine-src/aggrochess/src/lib.rs). Text:
+  // one "name value" per line (also "name=value", ";" or "," between entries, "#" starts a comment). Returns
+  // { list: [[name, value]], text (the kept entries, one per line), errors: [the entries that were dropped] }. The engine
+  // still rejects a name it does not know (Copy debug info: aggro.options.rejected).
+  CV.AGGRO_DEV_MAX = 40;
+  CV.parseAggroDevOptions = function (text) {
+    const list = [], errors = [], seen = new Map();
+    const src = typeof text === 'string' ? text.slice(0, 4000) : '';
+    for (let raw of src.split(/[\n;,]+/)) {
+      raw = raw.replace(/#.*$/, '').trim();
+      if (!raw) continue;
+      const m = /^(x_[a-z0-9]+|swindle)\s*(?:=|\s)\s*(-?\d{1,9}|true|false|on|off)$/i.exec(raw);
+      if (!m || list.length >= CV.AGGRO_DEV_MAX) { errors.push(raw); continue; }
+      const name = m[1].toLowerCase(), value = m[2].toLowerCase();
+      if (seen.has(name)) list[seen.get(name)][1] = value;           // the last one wins
+      else { seen.set(name, list.length); list.push([name, value]); }
+    }
+    return { list, text: list.map(([n, v]) => n + ' ' + v).join('\n'), errors };
+  };
+
+  // The engine options a cfg asks for: { values: { deep_min_ms, ..., dev }, key } ; values null and key 'default' when
+  // they are the engine's own (then nothing is sent to a worker: 2.0.7 exactly).
+  CV.AGGRO_OPTIONS_DEFAULT_KEY = 'default';
+  CV.aggroEngineOptions = function (cfg) {
+    const c = { ...CV.DEFAULTS, ...CV.sanitize(cfg || {}) };
+    const values = {};
+    let isDefault = true;
+    for (const [k, name] of Object.entries(CV.AGGRO_OPTION_MAP)) { values[name] = c[k]; if (c[k] !== CV.DEFAULTS[k]) isDefault = false; }
+    const dev = CV.parseAggroDevOptions(c.aggroDevOptions).list;
+    if (dev.length) { values.dev = dev; isDefault = false; }
+    return isDefault ? { values: null, key: CV.AGGRO_OPTIONS_DEFAULT_KEY } : { values, key: JSON.stringify(values) };
   };
 
   // The principal variation of an `info ... pv m1 m2 ...` line as an array ([] when there is none).
