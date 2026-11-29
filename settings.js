@@ -419,6 +419,16 @@
   CV.AGGRO_SLOT_STACK_MB = 16;
   // Shared memory maxima to try, largest first (MiB). The phone's Firefox may refuse to reserve a large one.
   CV.AGGRO_MT_MAX_MEMORY_MB = [2048, 1024, 512];
+  // `late` with shared pondering: the ponder search on exactly the move played is stopped and its last completed depth
+  // played when it reached CV.AGGRO_PARTIAL_MIN_DEPTH (as with JSPI since 2.0.2); false = it is stopped and the main search
+  // starts on the table it filled. See the 2.0.7 changelog (tests/bench-aggro-shared.js) for the choice.
+  CV.AGGRO_MT_HARVEST = true;
+  // Ranking scans of shared-hash pondering on a private table of this many MB per ponder instance (0 = the shared table).
+  CV.AGGRO_MT_SCAN_PRIVATE_MB = 0;
+  // Every Lazy SMP helper must have parked within this after its start, and a stopped instance of the shared engine must
+  // have answered within this (ms); otherwise the whole engine is shut down and the 2.0.6 workers take over.
+  CV.AGGRO_MT_HELPER_PARK_MS = 5000;
+  CV.AGGRO_MT_RETIRE_MS = 2000;
   // Slots: 0 = main, 1-6 = Lazy SMP helpers, 7-13 = ponder instances.
   CV.AGGRO_MT_HELPER_SLOT0 = 1;
   CV.AGGRO_MT_PONDER_SLOT0 = 7;

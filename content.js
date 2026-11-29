@@ -77,7 +77,7 @@
     const sfE = cfg.engine === 'stockfish';
     const out = { oppMs: psOppMs, clockSec: psClockSec, prev: psPrev,
       ws: sfE ? cfg.sfPonderWorkers : cfg.aggroPonderWorkers, pm: sfE ? cfg.sfPonderMs : cfg.aggroPonderMs, px: cfg.ponderUntilMove ? cfg.ponderMaxMs : 0,
-      ph: sfE ? cfg.sfPonderHashMb : cfg.aggroPonderHashMb, mh: sfE ? cfg.sfHashMb : null, sm: sfE ? cfg.sfSearchMode : (cfg.aggroUseClock ? 'clock' : 'think') };
+      ph: sfE ? cfg.sfPonderHashMb : cfg.aggroPonderHashMb, mh: sfE ? cfg.sfHashMb : cfg.aggroHashMb, sm: sfE ? cfg.sfSearchMode : (cfg.aggroUseClock ? 'clock' : 'think') };
     psPrev = null;
     return out;
   }
@@ -527,6 +527,8 @@
       startFen: h ? h.startFen : null, moves: h ? h.moves : null,       // null = no reliable history: engines get the bare FEN
       soft: p.soft, hard: p.hard, verify: cfg.engine === 'aggro' && cfg.aggroVerify, ponder: ponderOn(), sfThreads: cfg.engine === 'stockfish' ? cfg.sfThreads : undefined,
       sfHashMb: cfg.engine === 'stockfish' ? cfg.sfHashMb : undefined,          // 2.0.6 (B): the main worker's hash
+      aggroThreads: cfg.engine === 'aggro' ? cfg.aggroThreads : undefined,      // 2.0.7: Lazy SMP threads of the main AggroChess search
+      aggroHashMb: cfg.engine === 'aggro' ? cfg.aggroHashMb : undefined,        // 2.0.7: its hash table (the shared one with shared pondering)
       imperfection: !quick && cfg.engine === 'stockfish' && hum() ? cfg.imperfection : 0,
       sfMaxMs: p.sfCap,
       sfSearchMode: quick ? 'depth' : (p.searchMode || cfg.sfSearchMode), softMs: quick ? 0 : (softMs || 0), uciClock: quick ? undefined : p.uciClock, spentMs: quick ? 0 : (p.spentMs || 0),
@@ -785,7 +787,7 @@
     if (!CV.LAZY_ENGINES || !cfg.enabled || !isAllowedPage() || warmedFor === cfg.engine) return;
     const engine = cfg.engine;
     warmedFor = engine;
-    api.runtime.sendMessage({ type: 'warm', engine, sfHashMb: cfg.sfHashMb }).then((r) => { if (r && r.ok === false && warmedFor === engine) warmedFor = null; }, () => { if (warmedFor === engine) warmedFor = null; });
+    api.runtime.sendMessage({ type: 'warm', engine, sfHashMb: cfg.sfHashMb, aggroThreads: cfg.aggroThreads, aggroHashMb: cfg.aggroHashMb, ponder: CV.ponderWanted(cfg) }).then((r) => { if (r && r.ok === false && warmedFor === engine) warmedFor = null; }, () => { if (warmedFor === engine) warmedFor = null; });
   }
 
   // ---------- Idle work (opponent's turn): pondering / evaluation line ----------
@@ -803,7 +805,7 @@
       ? { type: 'aggroIdle', engine: 'stockfish', startFen, moves, ponder: true, ponderMs: cfg.sfPonderMs, ponderWorkers: cfg.sfPonderWorkers, ponderHashMb: cfg.sfPonderHashMb, depth: cfg.depth, myColor,
         ponderUntilMove: cfg.ponderUntilMove, ponderMaxMs: cfg.ponderMaxMs, sfSearchMode: cfg.sfSearchMode }
       : { type: 'aggroIdle', startFen, moves, ponder: cfg.aggroPonder, showEval: cfg.aggroShowEval, ponderMs: cfg.aggroPonderMs, ponderWorkers: cfg.aggroPonderWorkers, ponderHashMb: cfg.aggroPonderHashMb, myColor,
-        ponderUntilMove: cfg.ponderUntilMove, ponderMaxMs: cfg.ponderMaxMs }).catch(() => {});
+        ponderUntilMove: cfg.ponderUntilMove, ponderMaxMs: cfg.ponderMaxMs, aggroThreads: cfg.aggroThreads, aggroHashMb: cfg.aggroHashMb }).catch(() => {});
   }
 
   function idleWork(pos) {

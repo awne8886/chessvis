@@ -573,13 +573,17 @@ const AGGRO_STOP_TIMEOUT_MS = 150;        // 2.0.2: an interruptible worker must
 
 // Creates one worker. Returns { ready, request(msg, timeoutMs), kill(), dead }.
 // `ready` rejects on a worker 'error' message before 'ready', on worker.onerror and after AGGRO_START_TIMEOUT_MS.
-function spawnAggroWorker(label, ttMb) {
+// 2.0.7: `mt` (optional) = { eng, role, slot, reuse }: a slot of the shared threaded engine (aggroMt) instead of a worker
+// of its own: engine/aggro-mt-worker.js on the engine's memory, stopped through its stop word, never terminated alone
+// (kill = retire the slot, or tear the whole engine down, see aggroMtRetire). Without it: exactly the 2.0.6 worker.
+function spawnAggroWorker(label, ttMb, mt) {
   // 2.0.2 (C1): gen = the game (ponderGen) its hash belongs to; isReady once 'ready' arrived; searched = the positions
   // (history keys after an opponent move) whose replies it searched in its last job, so the next job can give the line
   // that was played to the worker whose hash holds it.
   const h = { kind: 'aggro', label, ttMb: ttMb || null, steps: false, worker: null, dead: false, pending: new Map(), seq: 0,
     gen: typeof ponderGen === 'number' ? ponderGen : 0, isReady: false, searched: new Set(), interruptible: false, idleWaiters: [] };
-  if (label === 'ponder') ponderDbg.aggroSpawns++;
+  if (mt) { h.mt = true; h.mtEngine = mt.eng; h.slot = mt.slot; h.role = mt.role; if (mt.reuse) { h.seq = mt.reuse.seq; h.gen = mt.reuse.gen; } }
+  if (label === 'ponder' && !(mt && mt.reuse)) ponderDbg.aggroSpawns++;
   // waiters for a set of requests to be answered (stopAll)
   const notifyIdle = () => {
     if (!h.idleWaiters.length) return;
@@ -597,11 +601,11 @@ function spawnAggroWorker(label, ttMb) {
     const settle = (fn, v) => { if (settled) return false; settled = true; clearTimeout(timer); fn(v); return true; };
     const fail = (why) => { settle(reject, new Error(why)); failAll(why); };
     const timer = setTimeout(() => fail('worker did not start within ' + AGGRO_START_TIMEOUT_MS + ' ms'), AGGRO_START_TIMEOUT_MS);
-    try { h.worker = new Worker(api.runtime.getURL(AGGRO_WORKER)); } catch (e) { fail('could not create worker: ' + ((e && e.message) || e)); return; }
-    h.worker.onmessage = (e) => {
+    const onMsg = (e) => {
       const m = e.data || {};
-      if (m.type === 'ready') { h.how = m.how || null; h.warmMs = m.warmMs; h.steps = !!m.steps; h.isReady = true; h.interruptible = !!m.interruptible; aggroDbg.workerStarts++; aggroDbg.lastStart = { label, how: h.how, warmMs: h.warmMs, interruptible: h.interruptible }; settle(resolve); return; }
+      if (m.type === 'ready') { h.how = m.how || null; h.warmMs = m.warmMs; h.steps = !!m.steps; h.isReady = true; h.interruptible = !!m.interruptible; h.readyInfo = m; aggroDbg.workerStarts++; aggroDbg.lastStart = { label, how: h.how, warmMs: h.warmMs, interruptible: h.interruptible, mt: !!mt }; settle(resolve); return; }
       if (m.type === 'error' && !settled) { fail(m.message || 'worker error'); return; }
+      if (mt && m.type === 'error' && m.fatal) { aggroMtFatal(mt.eng, label + ' (slot ' + mt.slot + '): ' + (m.message || 'error')); return; }
       const p = h.pending.get(m.id);
       if (m.type === 'error') console.error('[ChessVision] AggroChess (' + label + ') error', m.message);
       if (!p) return;
@@ -609,7 +613,23 @@ function spawnAggroWorker(label, ttMb) {
       if (m.type === 'error') p.reject(new Error(m.message || 'worker error')); else p.resolve(m);
       notifyIdle();
     };
-    h.worker.onerror = (e) => fail('worker error: ' + ((e && e.message) || 'unknown'));
+    h.onWorkerMessage = onMsg;
+    if (mt && mt.reuse) {                                       // 2.0.7: an idle, warm instance of the shared engine: ready now
+      h.worker = mt.reuse.worker; h.how = 'reused'; h.steps = true; h.isReady = true; h.interruptible = true;
+      mt.reuse.attach(h);
+      settle(resolve);
+      return;
+    }
+    try { h.worker = new Worker(api.runtime.getURL(mt ? AGGRO_MT_WORKER : AGGRO_WORKER)); } catch (e) { fail('could not create worker: ' + ((e && e.message) || e)); return; }
+    h.worker.onerror = (e) => { if (mt && settled) aggroMtFatal(mt.eng, label + ' (slot ' + mt.slot + '): worker error ' + ((e && e.message) || '')); else fail('worker error: ' + ((e && e.message) || 'unknown')); };
+    if (mt) {                                                   // 2.0.7: the slot record routes the worker's messages (aggroMtSlot)
+      mt.eng.slotFor(mt.slot, mt.role, h.worker).attach(h);
+      try { h.worker.postMessage({ type: 'init', module: mt.eng.module, memory: mt.eng.memory, slot: mt.slot, role: mt.role, layout: mt.eng.layout,
+        stackMb: CV.AGGRO_SLOT_STACK_MB, ttMb: ttMb || 0, threads: mt.threads || 1 }); }
+      catch (e) { fail('could not start worker: ' + ((e && e.message) || e)); }
+      return;
+    }
+    h.worker.onmessage = onMsg;
     // First message: the compiled module (or null: the worker loads the file itself). If the Module cannot be cloned,
     // or compiling failed, send null so the worker falls back.
     aggroModuleFor().then((module) => {
@@ -631,13 +651,17 @@ function spawnAggroWorker(label, ttMb) {
       id = ++h.seq;
       const timer = setTimeout(() => { h.pending.delete(id); reject(new Error('no answer within ' + timeoutMs + ' ms')); notifyIdle(); }, timeoutMs);
       h.pending.set(id, { resolve, reject, timer, think: msg.type === 'think', search: msg.type === 'think' || msg.type === 'analyze' });
+      if (h.mt) h.mtEngine.lastId.set(h.slot, id);
       try { h.worker.postMessage({ ...msg, id }); } catch (e) { h.pending.delete(id); clearTimeout(timer); reject(e); }
     });
     pr.id = id;                       // 2.0.2: for { type: 'stop', id }
     return pr;
   };
   // 2.0.2 (A7): end the search(es) in flight (interruptible workers only, JSPI): each answers with its best move so far.
-  h.stop = (id) => { try { if (!h.dead) h.worker.postMessage({ type: 'stop', id }); } catch (e) { /* ignore */ } };
+  h.stop = (id) => {
+    if (h.mt && !h.dead) aggroMtStopWord(h.mtEngine, h.slot, id);   // 2.0.7: the engine reads it at its next clock check
+    try { if (!h.dead) h.worker.postMessage({ type: 'stop', id }); } catch (e) { /* ignore */ }
+  };
   // stop every request in flight and wait until they are answered (later requests do not count); false after capMs
   h.stopAll = (capMs) => {
     const ids = [...h.pending.keys()];
@@ -649,12 +673,14 @@ function spawnAggroWorker(label, ttMb) {
       h.idleWaiters.push(w);
     });
   };
-  h.kill = () => {
+  h.kill = (why) => {
     if (h.dead) return;
+    if (h.mt) { aggroMtRetire(h, why); return; }               // 2.0.7: never terminate one instance of a shared memory
     h.dead = true;
     try { if (h.worker) h.worker.terminate(); } catch (e) { /* ignore */ }
     failAll('worker was terminated');
   };
+  h.failAll = failAll;
   // 2.0.2 (C1): a request in flight = the worker is (or is about to be) inside wasm and cannot be interrupted.
   h.busy = () => h.pending.size > 0;
   // A new game began since this worker's last search: empty its hash before the next request (messages run in order).
@@ -708,7 +734,9 @@ function aggroGet() {
   if (!aggroMain || aggroMain.dead) {
     if (aggroMain) aggroDbg.restarts++;
     engineDbg.starts.aggro++;
-    aggroMain = spawnAggroWorker('main');
+    // 2.0.7: the threaded engine when the settings and this browser allow it (it falls back to the 2.0.6 worker itself)
+    if (CV.AGGRO_MT && aggroMtWantedNow()) { aggroMain = aggroMtMain(); return aggroMain; }
+    aggroMain = spawnAggroWorker('main', aggroHash206());
     const h = aggroMain;
     h.ready.then(() => { if (aggroFailure) aggroFailure = null; }, (e) => {
       aggroFailure = { message: (e && e.message) || String(e), at: Date.now() };
@@ -719,6 +747,309 @@ function aggroGet() {
   return aggroMain;
 }
 function initAggro() { try { aggroGet(); } catch (e) { /* cooling down: nothing to start */ } }
+
+// ======================= Threaded AggroChess on one shared memory (2.0.7) =======================
+// When CV.aggroMtWanted says so (CV.AGGRO_MT, SharedArrayBuffer in this page, SIMD, and aggroThreads > 1 or shared-hash
+// pondering), the main AggroChess "worker" is a whole engine: one shared WebAssembly.Memory, engine/aggrochess-mt-simd.wasm,
+// and one engine/aggro-mt-worker.js per slot, all created here (no nested workers): slot 0 the main search, slots 1-6
+// Lazy SMP helpers (started with the main one, parked inside wasm), slots 7-13 ponder instances (CV.AGGRO_SHARED_PONDER:
+// the ponder pool's AggroChess workers, on the main search's one hash table). A search is stopped through its slot's stop
+// word (Atomics.store here, read by the engine at its next clock check); an instance is never terminated alone (one
+// killed while it holds a lock in the shared memory would block every other): a ponder slot the pool no longer wants is
+// stopped and kept for the next spawn, and anything that goes wrong (start, a trap, a stuck search, a stop that is not
+// answered) tears down the whole engine and falls back to the 2.0.6 workers for this session (aggroMtDbg.failed). This
+// page never calls Atomics.wait (it runs on a window's main thread).
+const AGGRO_MT_WORKER = 'engine/aggro-mt-worker.js';
+const AGGRO_MT_WASM = 'engine/aggrochess-mt-simd.wasm';
+const AGGRO_MT_CONFIG_MS = 3000;          // timeout of a config request (threads, hash) to the idle main instance
+let aggroMt = null;                       // the running shared engine, or null
+let aggroMtModuleP = null;                // { module, bytes } of AGGRO_MT_WASM, compiled once per engine start
+const aggroMtDbg = { file: null, maxMemory: null, needMb: null, slots: 0, helpersParked: 0, helpersStarted: 0, threads: 1, hashMb: null, sharedPonder: false,
+  stackHighWater: null, memoryBytes: null, failures: [], failed: null, starts: 0, teardowns: 0, retired: 0, reused: 0, retireMs: [], startMs: null, configs: 0 };
+// the page's settings for AggroChess (analyze / aggroIdle / warm messages)
+const aggroCfg = { threads: CV.DEFAULTS.aggroThreads, hashMb: CV.DEFAULTS.aggroHashMb, ponder: CV.DEFAULTS.aggroPonder };
+function aggroCfgFrom(msg) {
+  if (!msg) return;
+  const v = CV.sanitize({ aggroThreads: msg.aggroThreads, aggroHashMb: msg.aggroHashMb });
+  if (msg.aggroThreads !== undefined && v.aggroThreads) aggroCfg.threads = v.aggroThreads;
+  if (msg.aggroHashMb !== undefined && v.aggroHashMb) aggroCfg.hashMb = v.aggroHashMb;
+  if ((msg.type === 'analyze' || msg.type === 'aggroIdle' || msg.type === 'warm') && msg.ponder !== undefined) aggroCfg.ponder = !!msg.ponder;
+}
+const aggroThreadsEff = () => CV.aggroThreadCount(aggroCfg.threads, typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined, sfSab.ok);
+const aggroMtWantedNow = () => CV.aggroMtWanted({ mtOn: CV.AGGRO_MT, sabOk: sfSab.ok, failed: !!aggroMtDbg.failed, threads: aggroThreadsEff(),
+  sharedPonder: CV.AGGRO_SHARED_PONDER, ponder: aggroCfg.ponder }) && aggroSimdOk();
+// shared-hash pondering is on: the threaded engine runs and CV.AGGRO_SHARED_PONDER
+const aggroSharedPonderOn = () => !!(CV.AGGRO_MT && CV.AGGRO_SHARED_PONDER && aggroMt && !aggroMt.dead && aggroMt.started);
+// a pool worker fits the current pondering mode: a slot of the running engine with shared pondering, else a 2.0.6 worker
+// with the ponder hash size (CV.AGGRO_MT = false: always the 2.0.6 rule)
+const aggroPonderFits = (w) => (w.mt ? w.mtEngine === aggroMt && aggroSharedPonderOn() : w.ttMb === ponderHashMb && !aggroSharedPonderOn());
+// the hash size of the 2.0.6 main worker: null (the engine's own 32) unless the setting asks for another size
+const aggroHash206 = () => (aggroCfg.hashMb === 32 ? null : aggroCfg.hashMb);
+
+function aggroMtModule() {
+  if (!aggroMtModuleP) {
+    aggroMtModuleP = (async () => {
+      const bytes = new Uint8Array(await (await fetch(api.runtime.getURL(AGGRO_MT_WASM))).arrayBuffer());
+      return { bytes, module: await WebAssembly.compile(bytes) };
+    })();
+    aggroMtModuleP.catch(() => { aggroMtModuleP = null; });
+  }
+  return aggroMtModuleP;
+}
+
+// A slot's worker for its whole life: routes the worker's messages to the handle that has the slot now, and keeps the
+// ids that a retired handle still waits for (its search was stopped) until they are answered.
+function aggroMtSlotRecord(eng, k, role, worker) {
+  const rec = { k, role, worker, handle: null, draining: new Set(), drainTimer: null, gen: 0, seq: 0, free: false };
+  rec.attach = (h) => { rec.handle = h; rec.free = false; worker.onmessage = (e) => rec.dispatch(e); };
+  rec.dispatch = (e) => {
+    const m = (e && e.data) || {};
+    if (m.type === 'error' && m.fatal && !(rec.handle && !rec.handle.isReady)) { aggroMtFatal(eng, role + ' (slot ' + k + '): ' + (m.message || 'error')); return; }
+    if (m.id !== undefined && rec.draining.has(m.id)) {
+      rec.draining.delete(m.id);
+      if (!rec.draining.size) aggroMtFreeSlot(eng, rec);
+      return;
+    }
+    if (rec.handle && rec.handle.onWorkerMessage) rec.handle.onWorkerMessage(e);
+  };
+  eng.slots.set(k, rec);
+  return rec;
+}
+
+// The stop word of slot k: "stop every search up to request id `id`" (src/mt.rs: stop >= run). Never lowered.
+function aggroMtStopWord(eng, k, id) {
+  if (!eng || eng.dead || !eng.ctl || !(id > 0)) return;
+  const i = 0 * eng.layout.maxSlots + k;
+  if (Atomics.load(eng.ctl, i) < id) Atomics.store(eng.ctl, i, id);
+}
+
+// Starts the shared engine; returns the main handle at once (its `ready` settles when everything runs). On any failure
+// the engine is torn down, the failure remembered, and the 2.0.6 main worker takes over: the handle is then marked dead
+// and its `ready` waits for that worker, so a caller that re-reads aggroGet() after `ready` gets it.
+function aggroMtMain() {
+  const eng = { gen: engineGen, dead: false, started: false, memory: null, module: null, layout: null, ctl: null, maxMb: null, slots: new Map(), lastId: new Map(),
+    helpers: [], ponderFree: [], threads: 1, hashMb: null, slotFor: null };
+  eng.slotFor = (k, role, worker) => aggroMtSlotRecord(eng, k, role, worker);
+  aggroMt = eng;
+  aggroMtDbg.starts++;
+  const t0 = Date.now();
+  let resolveOuter, rejectOuter;
+  const outer = new Promise((r, j) => { resolveOuter = r; rejectOuter = j; });
+  // the main handle; its own ready is replaced by `outer` below
+  const box = { h: null };
+  (async () => {
+    const { module, bytes } = await aggroMtModule();
+    const lim = CV.wasmMemoryImport(bytes);
+    if (!lim || !lim.shared) throw new Error(AGGRO_MT_WASM + ' imports no shared memory');
+    const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined;
+    const planFor = (helpers, ponders) => { const args = { hashMb: Math.max(aggroCfg.hashMb, CV.DEFAULTS.aggroHashMb), helpers, ponders, stackMb: CV.AGGRO_SLOT_STACK_MB,
+      moduleMaxMb: lim.maximum ? lim.maximum / 16 : undefined }; return { ...CV.aggroMtMemoryPlan(args), args }; };
+    // room for the most helpers and ponder instances this device can use (so a later setting change needs no restart);
+    // if no maximum fits that, for what the settings ask now
+    let plan = planFor(CV.aggroThreadCount(CV.LIMITS.aggroThreads[1], cores, true) - 1, CV.AGGRO_SHARED_PONDER ? ponderEffectiveCount(CV.LIMITS.aggroPonderWorkers[1]) : 0);
+    if (!plan.maxMb) plan = planFor(aggroThreadsEff() - 1, CV.AGGRO_SHARED_PONDER && aggroCfg.ponder ? ponderEffectiveCount(ponderCap) : 0);
+    aggroMtDbg.needMb = plan.needMb;
+    let memory = null, why = null;
+    for (const mb of plan.candidatesMb) {
+      try { memory = new WebAssembly.Memory({ initial: lim.initial, maximum: mb * 16, shared: true }); eng.maxMb = mb; break; }
+      catch (e) { why = String((e && e.message) || e); }
+    }
+    if (!memory) throw new Error('no shared memory could be made (need ' + plan.needMb + ' MiB' + (why ? ': ' + why : '') + ')');
+    eng.memory = memory; eng.module = module;
+    aggroMtDbg.file = AGGRO_MT_WASM; aggroMtDbg.maxMemory = eng.maxMb * 1048576;
+    // the main instance (slot 0); its 'ready' carries the layout the other slots need
+    eng.threads = aggroThreadsEff();
+    eng.planArgs = plan.args;
+    eng.hashMb = Math.min(aggroCfg.hashMb, CV.aggroHashCap(eng.maxMb, eng.planArgs));
+    const h = spawnAggroWorker('main', eng.hashMb, { eng, role: 'main', slot: 0, threads: eng.threads });
+    box.h.inner = h;
+    await h.ready;
+    if (eng.dead) throw new Error('the engine was shut down while it started');
+    eng.layout = h.readyInfo.layout;
+    eng.ctl = new Int32Array(memory.buffer, eng.layout.ctl, eng.layout.ctlRows * eng.layout.maxSlots);
+    await aggroMtEnsureHelpers(eng, eng.threads - 1);
+    eng.started = true;
+    aggroMtDbg.threads = eng.threads; aggroMtDbg.hashMb = eng.hashMb; aggroMtDbg.startMs = Date.now() - t0;
+    aggroMtDbg.sharedPonder = !!CV.AGGRO_SHARED_PONDER;
+    return h;
+  })().then((h) => {
+    if (eng.dead) throw new Error('the engine was shut down while it started');
+    Object.assign(box.h, { worker: h.worker, how: 'mt', warmMs: h.warmMs, steps: true, isReady: true, interruptible: true });
+    resolveOuter();
+  }, (e) => {
+    const why = String((e && e.message) || e);
+    aggroMtTeardown(eng, 'start: ' + why, true);
+    console.error('[ChessVision] AggroChess threaded engine did not start (' + why + '); using the single-threaded engine');
+    // the 2.0.6 main worker takes over
+    if (aggroMain === box.h || !aggroMain || aggroMain.dead) {
+      const w = spawnAggroWorker('main', aggroHash206());
+      aggroMain = w;
+      w.ready.then(resolveOuter, rejectOuter);
+    } else resolveOuter();
+  });
+  // a facade with the handle API over the main slot's handle (so it can exist before the slot's worker does)
+  const f = { kind: 'aggro', label: 'main', mt: true, mtEngine: eng, slot: 0, role: 'main', dead: false, isReady: false, interruptible: true, steps: true,
+    pending: new Map(), inner: null, ttMb: null, gen: 0, searched: new Set(), idleWaiters: [] };
+  f.ready = outer;
+  f.request = (msg, ms) => (f.dead || !f.inner ? Promise.reject(new Error('worker was terminated')) : f.inner.request(msg, ms));
+  f.stop = (id) => { if (f.inner) f.inner.stop(id); };
+  f.stopAll = (capMs) => (f.inner ? f.inner.stopAll(capMs) : Promise.resolve(true));
+  f.busy = () => !!(f.inner && f.inner.busy());
+  f.kill = (why) => { if (!f.dead) aggroMtTeardown(eng, why || 'main killed', why !== 'idle' && why !== 'config'); };
+  f.newGame = (gen) => { f.gen = gen; f.request({ type: 'clear' }, AGGRO_QUICK_REQ_MS).catch(() => {}); };
+  Object.defineProperty(f, 'pending', { get: () => (f.inner ? f.inner.pending : new Map()) });
+  box.h = f;
+  eng.main = f;
+  return f;
+}
+
+// Starts helper instances until n are parked (slots 1..n); resolves when they all are, rejects after CV.AGGRO_MT_HELPER_PARK_MS.
+async function aggroMtEnsureHelpers(eng, n) {
+  const want = Math.max(0, Math.min(6, n));
+  while (eng.helpers.length < want) {
+    const k = CV.AGGRO_MT_HELPER_SLOT0 + eng.helpers.length;
+    const h = spawnAggroWorker('helper', 0, { eng, role: 'helper', slot: k });
+    eng.helpers.push(h);
+    aggroMtDbg.helpersStarted++;
+  }
+  await Promise.all(eng.helpers.slice(0, want).map((h) => h.ready));
+  const t0 = Date.now();
+  for (;;) {
+    if (eng.dead) throw new Error('the engine was shut down');
+    const parked = aggroMtParked(eng);
+    aggroMtDbg.helpersParked = parked;
+    if (parked >= want) return parked;
+    if (Date.now() - t0 > CV.AGGRO_MT_HELPER_PARK_MS) throw new Error('helpers parked ' + parked + ' of ' + want + ' within ' + CV.AGGRO_MT_HELPER_PARK_MS + ' ms');
+    await new Promise((r) => setTimeout(r, 5));                 // polled: this page must never block in Atomics.wait
+  }
+}
+// helpers whose state word says "parked" (src/mt.rs, CTL row 2 = 1) or that are working for a search (2-5)
+function aggroMtParked(eng) {
+  if (!eng.ctl) return 0;
+  let n = 0;
+  for (const h of eng.helpers) { const s = Atomics.load(eng.ctl, 2 * eng.layout.maxSlots + h.slot); if (s >= 1) n++; }
+  return n;
+}
+
+// A ponder instance for the pool: a free (stopped, warm) slot first, else a new one on the next ponder slot; with every
+// ponder slot taken (stopped ones still answering), a 2.0.6 ponder worker of its own.
+function aggroMtPonderSpawn() {
+  const eng = aggroMt;
+  const rec = eng.ponderFree.shift();
+  if (rec) { aggroMtDbg.reused++; return spawnAggroWorker('ponder', 0, { eng, role: 'ponder', slot: rec.k, reuse: rec }); }
+  for (let k = CV.AGGRO_MT_PONDER_SLOT0; k < CV.AGGRO_MT_PONDER_SLOT0 + CV.LIMITS.aggroPonderWorkers[1]; k++) {
+    if (!eng.slots.has(k)) return spawnAggroWorker('ponder', 0, { eng, role: 'ponder', slot: k });
+  }
+  return spawnAggroWorker('ponder', ponderHashMb);
+}
+
+// kill() of a slot handle. Ponder: the pool is done with it; its searches are stopped through the stop word and the slot
+// becomes free (for the next spawn) once they answered; not within CV.AGGRO_MT_RETIRE_MS = a stuck instance: the engine is
+// torn down. Main / helper: the whole engine goes.
+function aggroMtRetire(h, why) {
+  const eng = h.mtEngine;
+  if (h.role !== 'ponder' || !eng || eng.dead) { aggroMtTeardown(eng, why || h.role + ' killed', why !== 'idle' && why !== 'engines idle'); return; }
+  const rec = eng.slots.get(h.slot);
+  h.dead = true;
+  const ids = [...h.pending.keys()];
+  for (const id of ids) aggroMtStopWord(eng, h.slot, id);
+  h.failAll('worker was terminated');
+  aggroMtDbg.retired++;
+  if (!rec || rec.handle !== h) return;
+  rec.handle = null; rec.gen = h.gen; rec.seq = h.seq;
+  if (!h.isReady) { rec.startingRetired = true; h.ready.then(() => { if (!eng.dead && !rec.handle) aggroMtFreeSlot(eng, rec); }, () => {}); return; }
+  if (!ids.length) { aggroMtFreeSlot(eng, rec); return; }
+  for (const id of ids) rec.draining.add(id);
+  rec.retiredAt = Date.now();
+  clearTimeout(rec.drainTimer);
+  rec.drainTimer = setTimeout(() => { if (rec.draining.size && !eng.dead) aggroMtTeardown(eng, 'slot ' + rec.k + ' did not stop within ' + CV.AGGRO_MT_RETIRE_MS + ' ms', true); }, CV.AGGRO_MT_RETIRE_MS);
+}
+function aggroMtFreeSlot(eng, rec) {
+  clearTimeout(rec.drainTimer);
+  if (rec.retiredAt) { aggroMtDbg.retireMs.push(Date.now() - rec.retiredAt); if (aggroMtDbg.retireMs.length > 20) aggroMtDbg.retireMs.shift(); rec.retiredAt = null; }
+  if (eng.dead || rec.handle || rec.free) return;
+  rec.free = true;
+  eng.ponderFree.push(rec);
+}
+
+function aggroMtFatal(eng, why) { aggroMtTeardown(eng, why, true); }
+
+// Shuts the whole shared engine down (every instance and the memory). failed: remember why and use the 2.0.6 workers
+// from now on (this session).
+function aggroMtTeardown(eng, why, failed) {
+  if (!eng || eng.dead) return;
+  eng.dead = true;
+  for (const rec of eng.slots.values()) { clearTimeout(rec.drainTimer); try { rec.worker.terminate(); } catch (e) { /* ignore */ } if (rec.handle) { rec.handle.dead = true; if (rec.handle.failAll) rec.handle.failAll('worker was terminated'); } }
+  for (const h of eng.helpers) h.dead = true;
+  if (eng.main) eng.main.dead = true;
+  const mine = (w) => w.mt && w.mtEngine === eng;
+  for (const w of [...ponderSpares, ...ponderActive, ...ponderCancelling]) if (mine(w)) w.dead = true;
+  ponderSpares = ponderSpares.filter((w) => !mine(w)); ponderActive = ponderActive.filter((w) => !mine(w)); ponderCancelling = ponderCancelling.filter((w) => !mine(w));
+  eng.slots.clear(); eng.ponderFree = [];
+  if (aggroMain && aggroMain.mtEngine === eng) aggroMain = null;
+  if (aggroMt === eng) aggroMt = null;
+  aggroMtModuleP = null;
+  aggroMtDbg.teardowns++;
+  if (failed) {
+    aggroMtDbg.failed = why;
+    aggroMtDbg.failures.push({ why, at: Date.now() });
+    if (aggroMtDbg.failures.length > 5) aggroMtDbg.failures.shift();
+    console.error('[ChessVision] AggroChess threaded engine shut down: ' + why);
+  }
+}
+
+// Before a real search (nothing else searches on the main instance): the engine kind the settings want (threaded or the
+// 2.0.6 worker; a switch only while the main engine is idle), then the threaded engine's Lazy SMP threads and hash size.
+async function aggroApplyConfig() {
+  const wantMt = aggroMtWantedNow();
+  if (aggroMain && !aggroMain.dead && !aggroMain.busy()) {
+    if (!!aggroMain.mt !== wantMt) aggroMain.kill(aggroMain.mt ? 'config' : undefined);
+    else if (!aggroMain.mt && aggroMain.ttMb !== aggroHash206()) aggroMain.kill();
+    if (aggroMain && aggroMain.dead) aggroMain = null;
+  }
+  const h = aggroMain;
+  if (!h || h.dead || !h.mt || !h.isReady) return;
+  const eng = h.mtEngine;
+  if (!eng.started || eng.dead) return;
+  const threads = aggroThreadsEff();
+  const hashMb = Math.min(aggroCfg.hashMb, CV.aggroHashCap(eng.maxMb, eng.planArgs));
+  if (threads === eng.threads && hashMb === eng.hashMb) return;
+  try {
+    if (threads - 1 > eng.helpers.length) await aggroMtEnsureHelpers(eng, threads - 1);
+    const r = await h.request({ type: 'config', threads, hashMb: hashMb !== eng.hashMb ? hashMb : undefined, clear: true }, AGGRO_MT_CONFIG_MS);
+    eng.threads = r.threads || threads; if (r.hashMb) eng.hashMb = r.hashMb;
+    aggroMtDbg.threads = eng.threads; aggroMtDbg.hashMb = eng.hashMb; aggroMtDbg.helpersParked = r.helpersParked; aggroMtDbg.configs++;
+  } catch (e) { aggroMtTeardown(eng, 'config: ' + ((e && e.message) || e), true); }
+}
+
+// The main handle once it is ready (again when the threaded engine failed meanwhile and the 2.0.6 worker took over).
+async function aggroMainReady() {
+  let h = aggroGet();
+  for (let i = 0; i < 3; i++) {
+    await h.ready;
+    if (!h.dead) return h;
+    h = aggroGet();
+  }
+  return h;
+}
+
+// Debug info (Copy debug info): aggro.mt
+async function aggroMtDebug() {
+  const eng = aggroMt;
+  const out = { enabled: !!CV.AGGRO_MT, wanted: aggroMtWantedNow(), active: !!(eng && !eng.dead && eng.started), sharedPonderSetting: !!CV.AGGRO_SHARED_PONDER,
+    sharedPonder: aggroSharedPonderOn(), sab: !!sfSab.ok, simd: aggroSimdOk(), threadsSetting: aggroCfg.threads, threadsEffective: aggroThreadsEff(), hashSetting: aggroCfg.hashMb,
+    ...aggroMtDbg, failures: aggroMtDbg.failures.slice(), retireMs: aggroMtDbg.retireMs.slice() };
+  if (eng && !eng.dead) {
+    out.slots = eng.slots.size; out.helpersParked = aggroMtParked(eng); out.ponderSlotsFree = eng.ponderFree.length; out.memoryBytes = eng.memory ? eng.memory.buffer.byteLength : null;
+    if (eng.started && eng.main && eng.main.inner && !eng.main.busy()) {
+      try {
+        const st = await eng.main.request({ type: 'stats', slots: [...eng.slots.keys()] }, 500);
+        out.stackHighWater = st.stacks; out.memoryBytes = st.memoryBytes; aggroMtDbg.stackHighWater = st.stacks;
+      } catch (e) { /* busy or gone: the last values */ }
+    }
+  }
+  return out;
+}
 
 // ======================= Engine lifetime (2.0.4, B1) =======================
 // 2.0.3 started both main workers when the browser started (each compiles a ~1.8 MB wasm, allocates its hash and warms
@@ -777,7 +1108,8 @@ function stopEngines() {
   if (sf) { try { sf.terminate(); } catch (e) { /* ignore */ } }
   sf = null; sfReady = null; sfActive = null; sfCurrent = null; sfNext = null; sfPrevCount = null; sfMultiPvSent = null; sfThreadsSent = SF_THREADS; lastMainPv = null;
   sfHashSent = null; sfSpin = {};
-  if (aggroMain) { aggroMain.kill(); aggroMain = null; }
+  if (aggroMain) { aggroMain.kill('idle'); aggroMain = null; }
+  if (aggroMt) aggroMtTeardown(aggroMt, 'idle', false);         // 2.0.7: the whole shared engine (every instance, the memory)
   sfModuleP.clear(); aggroModuleP = null;                       // compiled again on the next start
   Object.assign(sfModuleInfo, { shared: false, ms: null, how: null, error: null, file: null });
   Object.assign(aggroModuleInfo, { shared: false, ms: null, how: null, error: null, file: null, simd: false });
@@ -850,7 +1182,7 @@ function aggroPosition(msg) {
 const posFor = (startFen, moves) => ({ fen: startFen === CV.STANDARD_START_FEN ? undefined : startFen, moves });
 
 const aggroResult = (m) => (m && m.type === 'bestmove' && m.uci
-  ? { uci: m.uci, best: m.uci, san: m.san, sacrifice: !!m.sacrifice, depth: m.depth, score: m.score } : null);
+  ? { uci: m.uci, best: m.uci, san: m.san, sacrifice: !!m.sacrifice, depth: m.depth, score: m.score, ...(m.firstDepth !== undefined ? { firstDepth: m.firstDepth } : {}) } : null);
 
 // Compares the engine's idea of the position with chessmini's; returns a warning text or null. Never throws.
 async function aggroVerifyPosition(h, msg) {
@@ -981,11 +1313,14 @@ let ponderKind = 'aggro', ponderCancelling = [], ponderGen = 0;
 let ponderHashMb = 32;          // hash table size of the ponder workers (setting aggroPonderHashMb; the main worker always uses the engine's 32)
 let aggroThinking = 0;          // real searches in flight
 
-const ponderSpawn = () => (ponderKind === 'sf' ? spawnSfWorker('ponder', ponderHashMb) : spawnAggroWorker('ponder', ponderHashMb));
+// 2.0.7: with shared-hash pondering the AggroChess ponder workers are slots of the threaded engine (aggroMtPonderSpawn)
+const ponderSpawn = () => (ponderKind === 'sf' ? spawnSfWorker('ponder', ponderHashMb) : aggroSharedPonderOn() ? aggroMtPonderSpawn() : spawnAggroWorker('ponder', ponderHashMb));
+// a pool worker made for the current settings: Stockfish with the ponder hash size; AggroChess see aggroPonderFits
+const poolFits = (w) => w.kind === ponderKind && (w.kind === 'sf' ? w.ttMb === ponderHashMb : aggroPonderFits(w));
 function ponderTopUp() {
   ponderSpares = ponderSpares.filter((w) => !w.dead);
   if (!ponderWanted) { for (const w of ponderSpares) w.kill(); ponderSpares = []; return; }
-  for (const w of ponderSpares) if (w.ttMb !== ponderHashMb || w.kind !== ponderKind) w.kill();   // made for another hash size / another engine
+  for (const w of ponderSpares) if (!poolFits(w)) w.kill();   // made for another hash size / another engine / pondering mode
   ponderSpares = ponderSpares.filter((w) => !w.dead);
   while (ponderActive.length + ponderSpares.length + ponderCancelling.length > ponderCap && ponderSpares.length) ponderSpares.pop().kill();   // setting lowered
   if (aggroThinking > 0 || Date.now() - ponderSpawnFailedAt < AGGRO_ERROR_COOLDOWN_MS) return;
@@ -999,7 +1334,7 @@ function ponderTopUp() {
 // prefer (2.0.2, optional): a history key; a spare whose last job searched that position comes first (its hash holds
 // the line that was played, and the first worker of a job searches the first reply).
 function ponderClaim(n, prefer) {
-  for (const w of ponderSpares) if (w.ttMb !== ponderHashMb || w.kind !== ponderKind) w.kill();
+  for (const w of ponderSpares) if (!poolFits(w)) w.kill();
   ponderSpares = ponderSpares.filter((w) => !w.dead);
   if (prefer) {
     const i = ponderSpares.findIndex((w) => w.searched && w.searched.has(prefer));
@@ -1011,7 +1346,7 @@ function ponderClaim(n, prefer) {
   // 2.0.2 (A7): an AggroChess worker that is being stopped is free again in a few ms (its search ends at the next poll,
   // and the worker runs requests one after the other): take it rather than start a cold one
   while (got.length < n) {
-    const i = ponderCancelling.findIndex((w) => w.kind === 'aggro' && ponderKind === 'aggro' && !w.dead && w.ttMb === ponderHashMb);
+    const i = ponderCancelling.findIndex((w) => w.kind === 'aggro' && ponderKind === 'aggro' && !w.dead && aggroPonderFits(w));
     if (i < 0) break;
     const w = ponderCancelling.splice(i, 1)[0];
     w.claimedWhileStopping = true; ponderDbg.claimStopping++;
@@ -1046,11 +1381,11 @@ function aggroRelease(w) {
   ponderActive = ponderActive.filter((x) => x !== w);
   if (w.dead || ponderCancelling.includes(w)) return;
   ponderSpares = ponderSpares.filter((x) => !x.dead && x !== w);
-  const wanted = CV.AGGRO_PONDER_RECYCLE && ponderWanted && ponderKind === 'aggro' && w.ttMb === ponderHashMb;
+  const wanted = CV.AGGRO_PONDER_RECYCLE && ponderWanted && ponderKind === 'aggro' && aggroPonderFits(w);
   // 2.0.2 (A7): a busy worker that can be interrupted (JSPI) is stopped and kept, like a Stockfish worker
   if (wanted && w.busy() && w.interruptible && CV.AGGRO_INTERRUPT) { aggroStopRelease(w); return; }
   const keep = wanted && !w.busy() && ponderActive.length + ponderSpares.length + ponderCancelling.length < ponderCap;
-  if (!keep) { w.kill(); ponderDbg.aggroKilled++; return; }
+  if (!keep) { w.kill(); if (!w.mt) ponderDbg.aggroKilled++; return; }
   ponderSpares.push(w);
   ponderDbg.aggroRecycled++;
 }
@@ -1064,11 +1399,11 @@ async function aggroStopRelease(w) {
   if (w.claimedWhileStopping) {                          // a new job has it already
     w.claimedWhileStopping = false;
     noteStopMs(Date.now() - t0, ok);
-    if (!ok && !w.dead) { w.kill(); ponderDbg.aggroKilled++; }   // its old search did not stop: the job goes on without it
+    if (!ok && !w.dead) { w.kill(); if (!w.mt) ponderDbg.aggroKilled++; }   // its old search did not stop: the job goes on without it
     return;
   }
   noteStopMs(Date.now() - t0, ok);
-  if (!ok || w.dead) { w.kill(); ponderDbg.aggroKilled++; ponderTopUp(); return; }
+  if (!ok || w.dead) { w.kill(); if (!w.mt) ponderDbg.aggroKilled++; ponderTopUp(); return; }
   aggroRelease(w);
 }
 function ponderDrop(w) {          // a job worker is finished: Stockfish workers are stopped and recycled, AggroChess ones recycled when idle (aggroRelease)
@@ -1130,8 +1465,7 @@ async function runIdleJob(msg, token) {
   const deadline = t0 + ponderCeiling(msg, budget);              // 2.0.0: up to ponderMaxMs with ponderUntilMove
   const left = () => deadline - Date.now();
   ponderDbg.lastPasses = 0;
-  const main = aggroGet();
-  await main.ready;
+  const main = await aggroMainReady();                         // 2.0.7: the threaded engine, or the 2.0.6 worker after a fallback
   let predicted = null;
   try {
     const r = await main.request({ type: 'ponderMove', ...posFor(msg.startFen, msg.moves) }, AGGRO_QUICK_REQ_MS);
@@ -1227,7 +1561,8 @@ async function runIdleJob(msg, token) {
       if (!doPonder) return;
       for (let m = rankClaim(); m; m = rankClaim()) {
         try {
-          const a = await req(w, { type: 'analyze', ...posFor(msg.startFen, [...msg.moves, m.uci]), ms: scanMs, floor: CV.AGGRO_SCAN_FLOOR_MS }, scanMs);
+          const a = await req(w, { type: 'analyze', ...posFor(msg.startFen, [...msg.moves, m.uci]), ms: scanMs, floor: CV.AGGRO_SCAN_FLOOR_MS,
+            privateTt: w.mt && CV.AGGRO_MT_SCAN_PRIVATE_MB > 0 ? CV.AGGRO_MT_SCAN_PRIVATE_MB : undefined }, scanMs);   // 2.0.7: see CV.AGGRO_MT_SCAN_PRIVATE_MB
           if (!a || a.none) scoreOf.set(m.uci, null);          // we would have no move there (game over): nothing to prepare
           else scoreOf.set(m.uci, ourScore(a, msg.myColor) - (m.uci === predicted ? 30 : 0));   // lowest = best for the opponent
         } finally { rank.pending--; finishRanking(); }
@@ -1273,8 +1608,7 @@ function aggroHitTopUp(msg, e, t0) {
   const plan = left > 0 ? CV.hitTopUp({ engine: 'aggro', storedDepth: e.depth, storedMs: e.ms, hitSoftMs: left }) : null;
   if (!plan || !plan.search) return null;
   return startHitTopUp('aggro', e, plan.ms, async () => {
-    const h = aggroGet();
-    await h.ready;
+    const h = await aggroMainReady();
     const r = await h.request({ type: 'think', ...aggroPosition(msg), ms: plan.ms }, plan.ms * AGGRO_THINK_FACTOR + AGGRO_THINK_MARGIN_MS);
     return aggroResult(r);
   });
@@ -1318,7 +1652,7 @@ async function analyzeAggroNow(msg) {
         aggroRelease(run.w); ponder.setRunning(null);         // answered: kept; still searching: terminated
         const res = aggroResult(r);
         if (res) { ponderDbg.lateWaitHits++; ponderCancel(); noteHitDepth(res.depth); return { ...res, ponderHit: true, late: true }; }
-      } else if (run && run.token === idleToken && run.w.interruptible && CV.AGGRO_INTERRUPT && run.promise.id) {
+      } else if (run && run.token === idleToken && run.w.interruptible && CV.AGGRO_INTERRUPT && run.promise.id && (!run.w.mt || CV.AGGRO_MT_HARVEST)) {
         // 2.0.2 (A7): the reply search on this move is far from done, but it can be stopped (JSPI): its move so far (the
         // last completed depth) is used when deep enough, and deepened through the hit pause like a hit (C2).
         ponderDbg.lateStops++;
@@ -1339,9 +1673,8 @@ async function analyzeAggroNow(msg) {
       }
       ponderCancel();                                          // miss, late or no entry yet: the ponder workers never delay a real think
     }
-    let h = aggroGet();
-    await h.ready;
-    if (h.dead) { h = aggroGet(); await h.ready; }               // 2.0.4: shut down while it waited (B1): a fresh one
+    await aggroApplyConfig();                                    // 2.0.7: threaded or not, Lazy SMP threads, hash size (idle main only)
+    let h = await aggroMainReady();                              // 2.0.4: shut down while it waited (B1): a fresh one
     // 2) older requests' results would be stale
     for (const [id, p] of h.pending) { if (p.think) { h.pending.delete(id); clearTimeout(p.timer); p.resolve({ type: 'bestmove', uci: null }); if (h.interruptible && CV.AGGRO_INTERRUPT) h.stop(id); } }
     const warn = msg.verify ? await aggroVerifyPosition(h, msg) : null;
@@ -1350,10 +1683,18 @@ async function analyzeAggroNow(msg) {
     const req = b.hard ? { type: 'think', ...pos, soft: b.soft, hard: b.hard, ms: b.hard } : { type: 'think', ...pos, ms: b.ms };
     const reqMs = b.hard ? req.hard : req.ms;
     aggroDbg.lastBudget = b;
-    const r = await h.request(req, reqMs * AGGRO_THINK_FACTOR + AGGRO_THINK_MARGIN_MS).catch((e) => {
-      if (/no answer within/.test(e.message)) { h.kill(); if (aggroMain === h) aggroMain = null; }   // wasm think() blocks: only a new worker helps
+    const ask = (w) => w.request(req, reqMs * AGGRO_THINK_FACTOR + AGGRO_THINK_MARGIN_MS).catch((e) => {
+      if (/no answer within/.test(e.message)) { w.kill(); if (aggroMain === w) aggroMain = null; }   // wasm think() blocks: only a new worker helps
       throw e;
     });
+    let r;
+    try { r = await ask(h); }
+    catch (e) {
+      // 2.0.7: the threaded engine failed under this search (a trap, stuck): it is gone; the 2.0.6 worker answers instead
+      if (!h.mt || !aggroMtDbg.failed) throw e;
+      h = await aggroMainReady();
+      r = await ask(h);
+    }
     const res = aggroResult(r);
     if (res && warn) res.verifyWarning = warn;
     return res;
@@ -1856,8 +2197,11 @@ function psRunFor(engine, ps) {
   const sfMain = engine === 'sf';
   const base = (f) => (f ? String(f).split('/').pop() : null);
   // w: the effective worker count of the page's setting (= ponderCap of its jobs; before the first job ponderCap is still 1)
-  return { e: engine, w: psNum(ps.ws) !== null ? ponderEffectiveCount(ps.ws) : ponderCap, ws: psNum(ps.ws), t: sfMain ? (isSfThreaded(sfActive) ? sfThreadsSent : 1) : 1, pm: psNum(ps.pm), px: psNum(ps.px), ph: psNum(ps.ph),
-    mh: sfMain ? (sfHashSent !== null ? sfHashSent : psNum(ps.mh)) : psNum(ps.mh), sm: ps.sm ? String(ps.sm) : null, b: sfMain ? base(sfActive) : base(aggroModuleInfo.file) };
+  // 2.0.7: AggroChess on the threaded engine: its effective threads, table size and build, and whether pondering shares it
+  const mtEng = !sfMain && aggroMain && aggroMain.mt && !aggroMain.dead && aggroMt && aggroMt.started ? aggroMt : null;
+  return { e: engine, w: psNum(ps.ws) !== null ? ponderEffectiveCount(ps.ws) : ponderCap, ws: psNum(ps.ws), t: sfMain ? (isSfThreaded(sfActive) ? sfThreadsSent : 1) : mtEng ? mtEng.threads : 1, pm: psNum(ps.pm), px: psNum(ps.px), ph: psNum(ps.ph),
+    mh: sfMain ? (sfHashSent !== null ? sfHashSent : psNum(ps.mh)) : mtEng ? mtEng.hashMb : psNum(ps.mh), sm: ps.sm ? String(ps.sm) : null, b: sfMain ? base(sfActive) : mtEng ? base(AGGRO_MT_WASM) : base(aggroModuleInfo.file),
+    mt: sfMain ? null : mtEng ? 1 : 0, sp: sfMain ? null : aggroSharedPonderOn() ? 1 : 0 };
 }
 // The request ended with result r: depths, and the run key now that the main search's threads / build are known.
 function psFinish(msg, r) {
@@ -1874,6 +2218,7 @@ function psFinish(msg, r) {
     if (r && !r.error) {
       if (r.ponderHit) { rec.hd = psNum(r.depth); if (rec.d === 'late') rec.lh = 1; }
       else if (Number.isFinite(Number(r.depth))) rec.md = psNum(r.depth);
+      if (!r.ponderHit && Number.isFinite(Number(r.firstDepth))) rec.fd = psNum(r.firstDepth);   // 2.0.7: threaded AggroChess
     }
     if (psCur !== null) psMark(psCur);
   } catch (e) { /* ignore */ }
@@ -1977,6 +2322,7 @@ api.runtime.onMessage.addListener((msg, sender) => {
   if (msg && msg.type === 'aggroClear') { aggroClear(); return Promise.resolve({ ok: true }); }
   if (msg && msg.type === 'clearEngines') { clearEngines(); return Promise.resolve({ ok: true }); }
   if (msg && msg.type === 'aggroInvalidate') { ponderWanted = false; ponderCancel(); return Promise.resolve({ ok: true }); }   // also frees the spares
+  if (msg && (msg.type === 'aggroIdle' || msg.type === 'warm' || (msg.type === 'analyze' && msg.engine !== 'stockfish'))) aggroCfgFrom(msg);   // 2.0.7
   if (msg && msg.type === 'aggroIdle') return withEngine(async () => { const r = aggroIdle(msg); if (r && r.state === 'started') startIdleStatus(msg, sender); return r; });
   if (msg && msg.type === 'hitTopUp') return withEngine(() => hitFinal(msg.id));
   if (msg && msg.type === 'warm') { sfHashFrom(msg); return withEngine(() => warmEngine(msg.engine)); }
@@ -1985,7 +2331,8 @@ api.runtime.onMessage.addListener((msg, sender) => {
   if (msg && msg.type === 'clearGames') return clearGames();
   if (msg && msg.type === 'aggroIdleStatus') return Promise.resolve({ pondering: idleInfo.pondering, evalLine: idleInfo.evalLine, found: ponder.found() });
   if (msg && msg.type === 'aggroDebug') {
-    return Promise.resolve({ cpu: { hardwareConcurrency: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : null, ponderCap }, ponder: { ...ponder.counters, passes: ponderDbg.lastPasses, maxPasses: ponderDbg.maxPasses, settled: { enabled: !!CV.PONDER_SETTLE, replies: ponderDbg.settled, jobsEnded: ponderDbg.settledJobs }, hitDepths: ponderDbg.hitDepths.slice(), harvestUpgrades: ponderDbg.harvestUpgrades, lateWaits: ponderDbg.lateWaits, lateWaitHits: ponderDbg.lateWaitHits,
+    const dbgMt = aggroMtDebug().catch((e) => ({ error: String((e && e.message) || e) }));     // 2.0.7: aggro.mt
+    return dbgMt.then((mt) => ({ aggro: { mt }, cpu: { hardwareConcurrency: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : null, ponderCap }, ponder: { ...ponder.counters, passes: ponderDbg.lastPasses, maxPasses: ponderDbg.maxPasses, settled: { enabled: !!CV.PONDER_SETTLE, replies: ponderDbg.settled, jobsEnded: ponderDbg.settledJobs }, hitDepths: ponderDbg.hitDepths.slice(), harvestUpgrades: ponderDbg.harvestUpgrades, lateWaits: ponderDbg.lateWaits, lateWaitHits: ponderDbg.lateWaitHits,
       hitTopUp: { started: ponderDbg.topUps, used: ponderDbg.topUpUsed, changed: ponderDbg.hitChanged, depths: ponderDbg.topUpDepths.slice() },
       interrupt: { enabled: !!CV.AGGRO_INTERRUPT, mainInterruptible: !!(aggroMain && aggroMain.interruptible), stops: ponderDbg.stops, ok: ponderDbg.stopsOk, failed: ponderDbg.stopsFailed,
         stopMs: ponderDbg.stopMs.slice(), lateStops: ponderDbg.lateStops, lateStopHits: ponderDbg.lateStopHits, claimedWhileStopping: ponderDbg.claimStopping },
@@ -2003,7 +2350,7 @@ api.runtime.onMessage.addListener((msg, sender) => {
       idleStatus: { push: !!CV.IDLE_STATUS_PUSH, pushes: idleStatus.pushes, tab: idleStatus.tab },
       savedGames: { saves: gameDbg.saves, migrated: gameDbg.migrated, migrateError: gameDbg.migrateError },
       engines: { lazy: !!CV.LAZY_ENGINES, idleMs: CV.ENGINE_IDLE_MS, starts: { ...engineDbg.starts }, stops: engineDbg.stops, lastStopAt: engineDbg.lastStopAt, ports: enginePorts.size,
-        running: { stockfish: !!sfReady, aggro: !!(aggroMain && !aggroMain.dead) } } });
+        running: { stockfish: !!sfReady, aggro: !!(aggroMain && !aggroMain.dead) } } }));
   }
   if (!msg || msg.type !== 'analyze') return;
   const run = withEngine(() => (msg.engine === 'stockfish'

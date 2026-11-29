@@ -16,6 +16,8 @@ const { parentPort, workerData } = require('worker_threads');
 const vm = require('vm');
 globalThis.self = globalThis;
 globalThis.onmessage = null;
+globalThis.location = { href: require('url').pathToFileURL(workerData.script).href };
+globalThis.fetch = async (u) => { const b = require('fs').readFileSync(new URL(String(u))); return { arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) }; };
 globalThis.postMessage = (m) => parentPort.postMessage(m);
 parentPort.on('message', (m) => { if (typeof globalThis.onmessage === 'function') globalThis.onmessage({ data: m }); });
 vm.runInThisContext(require('fs').readFileSync(workerData.script, 'utf8'), { filename: workerData.script });
@@ -87,4 +89,4 @@ async function mtEngine(opts = {}) {
   return { main, helpers, ponders, memory, ctl, layout, stop, close, parked, startMs, maxPages };
 }
 
-module.exports = { mtEngine, nodeWorker, ROOT };
+module.exports = { mtEngine, nodeWorker, slotHandle, ROOT };

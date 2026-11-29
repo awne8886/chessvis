@@ -5,9 +5,11 @@ const { load, runner } = require('./_load');
 const CV = load('ponderstats.js');
 const { test, run } = runner('ponder-stats');
 
-const RUN5 = { e: 'sf', w: 5, ws: 5, t: 4, pm: 3000, px: 8000, ph: 64, mh: 32, sm: 'clock', b: 'stockfish-19-lite-rsimd.js' };
+const RUN5 = { e: 'sf', w: 5, ws: 5, t: 4, pm: 3000, px: 8000, ph: 64, mh: 32, sm: 'clock', b: 'stockfish-19-lite-rsimd.js', mt: null, sp: null };
 const RUN6 = { ...RUN5, w: 6, ws: 6 };
-const AGG = { e: 'aggro', w: 2, ws: 2, t: 1, pm: 1500, px: 8000, ph: 32, mh: null, sm: 'think', b: 'aggrochess-simd.wasm' };
+const AGG = { e: 'aggro', w: 2, ws: 2, t: 1, pm: 1500, px: 8000, ph: 32, mh: null, sm: 'think', b: 'aggrochess-simd.wasm', mt: 0, sp: 0 };
+// 2.0.7: the threaded engine with shared-hash pondering (4 threads, a 128 MB table)
+const AGG_MT = { ...AGG, t: 4, mh: 128, b: 'aggrochess-mt-simd.wasm', mt: 1, sp: 1 };
 
 // a store with known contents: game 1 (5 workers), game 2 (6 workers), game 3 (AggroChess)
 function sample() {
@@ -123,13 +125,38 @@ test('the file: header, summary, buckets, one section per run; the CSV blocks pa
   assert.strictEqual(parsed.length, 3);
   const flat = [];
   for (const game of st.games) for (const r of game.recs) flat.push({ run: CV.ponderStatsRunOf(st.runs[r.r]), rec: { g: game.g, c: game.c, p: r.p, d: r.d, lh: r.lh || null, hd: r.hd === undefined ? null : r.hd, md: r.md === undefined ? null : r.md,
-    ot: r.ot === undefined ? null : r.ot, lm: r.lm === undefined ? null : r.lm, rk: r.rk === undefined ? null : r.rk, lat: r.lat === undefined ? null : r.lat, k: r.k || null, at: r.at } });
+    ot: r.ot === undefined ? null : r.ot, lm: r.lm === undefined ? null : r.lm, rk: r.rk === undefined ? null : r.rk, lat: r.lat === undefined ? null : r.lat, k: r.k || null, at: r.at,
+    fd: r.fd === undefined ? null : r.fd } });
   const back = [];
   for (const sec of parsed) for (const rec of sec.records) back.push({ run: sec.run, rec });
   const key = (x) => x.rec.g + ':' + x.rec.p;
   assert.deepStrictEqual(back.sort((a, b) => key(a).localeCompare(key(b))), flat.sort((a, b) => key(a).localeCompare(key(b))));
   // the summary alone (Copy summary) is the same table
   assert.ok(text.includes(CV.ponderStatsSummaryText(st)));
+});
+
+test('2.0.7: shared and separate pondering are separate runs (mt, sharedPonder); late / miss main depths and first-info depths', () => {
+  const st = sample();
+  const g = CV.ponderStatsNewGame(st);
+  CV.ponderStatsAdd(st, { g, run: AGG_MT, d: 'late', p: 2, md: 18, fd: 14 });
+  CV.ponderStatsAdd(st, { g, run: AGG_MT, d: 'late', p: 4, lh: 1, hd: 12 });
+  CV.ponderStatsAdd(st, { g, run: AGG_MT, d: 'miss', p: 6, md: 16, fd: 9 });
+  CV.ponderStatsAdd(st, { g, run: AGG_MT, d: 'hit', p: 8, hd: 15 });
+  CV.ponderStatsAdd(st, { g, run: AGG, d: 'late', p: 10, md: 15, ot: 800 });
+  const rows = CV.ponderStatsSummary(st);
+  const mt = rows.find((r) => r.run.mt === 1), sep = rows.find((r) => r.run.e === 'aggro' && r.run.mt === 0);
+  assert.ok(mt && sep && mt !== sep, 'two AggroChess rows');
+  assert.deepStrictEqual(mt.run, AGG_MT);
+  assert.deepStrictEqual([mt.late, mt.misses, mt.hits, mt.lateHarvested], [2, 1, 1, 1]);
+  assert.deepStrictEqual([mt.lateMainDepthMed, mt.lateFirstDepthMed, mt.missMainDepthMed, mt.missFirstDepthMed], [18, 14, 16, 9]);
+  assert.deepStrictEqual([sep.lateMainDepthMed, sep.lateFirstDepthMed], [15, null]);
+  const text = CV.ponderStatsFormat(st, {});
+  assert.ok(text.includes('build aggrochess-mt-simd.wasm, mt 1, sharedPonder 1'), 'the run header names the new fields');
+  const back = CV.ponderStatsParse(text).find((x) => x.run.mt === 1);
+  assert.deepStrictEqual(back.run, { ...AGG_MT, w: 2 });
+  assert.deepStrictEqual(back.records.map((r) => [r.d, r.md, r.fd]), [['late', 18, 14], ['late', null, null], ['miss', 16, 9], ['hit', null, null]]);
+  // a run key written by 2.0.6 (no mt / sp parts) still reads; the two are unknown
+  assert.deepStrictEqual(CV.ponderStatsRunOf('aggro|2|2|1|1500|8000|32||think|aggrochess-simd.wasm'), { ...AGG, mt: null, sp: null });
 });
 
 test('ponderStatsAdd leaves out unknown fields and empty kills; a known clock is kept', () => {

@@ -119,10 +119,14 @@ function handle(m) {
     postMessage({ type: 'cleared', id: m.id });
   } else if (m.type === 'think') {
     ex.set_position(write(posText(m)));
+    if (role === 'main' && !m.keepLog) ex.mt_info_log();          // the info lines of this search only (firstDepth)
     const r = search(m.id, () => read(m.depth ? ex.think_depth(m.depth, m.ms) : m.soft ? ex.think_clock(m.soft, m.hard) : ex.think(m.ms)).split(' '));
     const out = r.out;
+    // 2.0.7 (ponder stats): the main search's depth at its first info line (how much the table already knew)
+    let firstDepth;
+    if (role === 'main' && !m.keepLog && out[2] !== 'book') { const l = /info depth (\d+)/.exec(read(ex.mt_info_log())); firstDepth = l ? +l[1] : undefined; }
     if (out[0] === 'none') postMessage({ type: 'bestmove', id: m.id, uci: null, stopped: r.stopped });
-    else postMessage({ type: 'bestmove', id: m.id, uci: out[0], san: out[1], score: out[2], depth: parseInt(out[3], 10) || 0, sacrifice: out[4] === '1', swindle: out[5] === '1', stopped: r.stopped });
+    else postMessage({ type: 'bestmove', id: m.id, uci: out[0], san: out[1], score: out[2], depth: parseInt(out[3], 10) || 0, sacrifice: out[4] === '1', swindle: out[5] === '1', stopped: r.stopped, firstDepth });
   } else if (m.type === 'config') {
     // 2.0.7, main only, while nothing searches: Lazy SMP threads and the table size (a new size = an empty table)
     const threads = m.threads !== undefined ? ex.set_threads(Number(m.threads) || 1) : undefined;
@@ -133,7 +137,8 @@ function handle(m) {
     // debug / benchmarks: memory size, parked helpers, the stack high-water marks of the slots asked for
     const stacks = {};
     for (const k of m.slots || []) stacks[k] = ex.mt_stack_scan(k);
-    postMessage({ type: 'stats', id: m.id, memoryBytes: ex.mt_memory_bytes(), helpersParked: ex.mt_helpers_parked(), helpersUsed: ex.mt_helpers_used(), stacks, lastInfo: read(ex.last_info()) });
+    postMessage({ type: 'stats', id: m.id, memoryBytes: ex.mt_memory_bytes(), helpersParked: ex.mt_helpers_parked(), helpersUsed: ex.mt_helpers_used(), stacks,
+      lastInfo: read(ex.last_info()), infoLog: m.infoLog ? read(ex.mt_info_log()) : undefined });
   } else if (m.type === 'privateTt') {
     // tests: this instance's searches on a private table (mb > 0), the shared one again (0), free the private one (-1)
     postMessage({ type: 'privateTt', id: m.id, mb: ex.mt_private_tt(Number(m.mb) | 0) });

@@ -31,7 +31,7 @@ engine/aggrochess-mt-simd.wasm - 2.0.7: the same engine (AggroChess 4.6.1 + the 
                               --export=__tls_align --export=__stack_pointer --export=__tls_base; then wasm-opt -O3 --enable-threads
                               --enable-simd + the feature set above, binaryen version_132). Byte-reproducible (two clean builds).
                               The Rust standard library (MIT OR Apache-2.0) is compiled in, as in the other builds.
-                              engine/aggrochess-mt-simd.wasm sha256 66043c0dcd6138502033c831e41a9a4f4c58ee084d9f10191e6d71f8300e93ff
+                              engine/aggrochess-mt-simd.wasm sha256 1c0878e6e2f2c39c8cc87e4cf0e4501b9381f801a5a3ce27e04b5b59a3a28187
 
 Stockfish.js 19, WebAssembly lite single-thread build (added in 1.6.0)
 engine/stockfish-19-lite-single.js    - loader/worker, Stockfish.js 19 (c) 2026 Chess.com, LLC, GPL-3.0
