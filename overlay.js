@@ -241,10 +241,13 @@ details[open] summary .arrow { transform: rotate(90deg); }
         toggle('ponderHitTopUp', 'Deepen a ponder hit during the pause'),
         slider('aggroPonderWorkers', 'Ponder workers', fmtInt),
         slider('aggroPonderHashMb', 'Ponder hash', (v) => v + ' MB'),
+        slider('aggroThreads', 'Search threads', fmtInt),
+        slider('aggroHashMb', 'Search hash', (v) => v + ' MB'),
         toggle('aggroShowEval', 'Show evaluation'),
         toggle('aggroVerify', 'Verify position with engine'),
         evalLine, warnLine,
-        el('p', { class: 'note' }, 'Clock: size the search from your chess.com clock (falls back to Think time if no clock is found). Ponder: extra engines think while the opponent moves and a prepared answer is used only if the opponent plays that move. Each ponder worker takes about 50 MB of memory and is capped by your CPU count. Evaluation is shown from your side (+ is good for you). Verify only warns.')));
+        el('p', { class: 'note' }, 'Clock: size the search from your chess.com clock (falls back to Think time if no clock is found). Ponder: extra engines think while the opponent moves and a prepared answer is used only if the opponent plays that move. Each ponder worker takes about 50 MB of memory and is capped by your CPU count. Evaluation is shown from your side (+ is good for you). Verify only warns.'),
+        el('p', { class: 'note' }, 'Search threads (1–7, at most your CPU count − 1) above 1 and shared pondering need the threaded engine and SharedArrayBuffer: release Firefox has none in extension pages, Firefox Nightly with dom.postMessage.sharedArrayBuffer.bypassCOOP_COEP.insecure.enabled does; otherwise it stays at 1 and the ponder workers work as before (see Copy debug info, aggro.mt). The threads search on your turn, when the ponder workers are idle. With the threaded engine the ponder workers share the main search’s table (Search hash): Ponder hash is then not used, a reply the opponent plays before its search finished starts from what the ponder workers already found, and ponder workers are stopped instead of being replaced. Search hash: the main table (32 MB = before 2.0.7); a change clears it before the next search and costs that much memory.')));
 
     // ---- Stockfish options (visible only for Stockfish) ----
     const sfDet = el('details', {},

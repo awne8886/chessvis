@@ -529,6 +529,9 @@ test('B2: the last tab disconnects -> the job is cancelled and the spares are re
 test('F1 (2.0.6): lean = no asm.js only; without any threaded build the start fails once per build and the single-thread engine plays', async () => {
   const lean = fs.readFileSync(path.join(__dirname, '..', 'tools', 'package.sh'), 'utf8');
   assert.ok(/^LEAN_SKIP=\(engine\/stockfish-19-asm\.js\)$/m.test(lean), 'lean leaves out only the asm.js fallback');
+  // 2.0.7: the threaded AggroChess files are named by background.js, so the zip check of both packages requires them
+  const bgText = fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8');
+  assert.ok(/^const AGGRO_MT_WORKER = 'engine\/aggro-mt-worker\.js';$/m.test(bgText) && /^const AGGRO_MT_WASM = 'engine\/aggrochess-mt-simd\.wasm';$/m.test(bgText), 'zip check names the threaded AggroChess files');
   const bg = makeBackground({ stepMs: 2, sab: true, cores: 4, missing: ['engine/stockfish-19-lite.js', 'engine/stockfish-19-lite-rsimd.js', 'engine/stockfish-19-asm.js'] });
   assert.strictEqual(bg.get('sfSab.ok'), true, 'the SharedArrayBuffer test passes, so the threaded build is tried');
   const r = await analyzeSf(bg, [], { sfSearchMode: 'depth', sfThreads: 2 });
@@ -714,5 +717,158 @@ test('D: records (decision, depths, lead, rank, latency, kills), one write per g
   assert.deepStrictEqual((await bg2.send({ type: 'ponderStats', op: 'status' })).records, 0);
 });
 // PONDER_STATS (temporary) end
+
+
+// ---- 2.0.7: threaded AggroChess (fake threaded workers on the real shared memory, tests/_fakebg.js opts.mt) ----
+// One AggroChess game with pondering: we play the engine's move; the opponent answers with the fake engine's predicted
+// move (a hit or a late) or the second one (a miss), after `wait` ms.
+async function aggroGame(bg, extra, opts) {
+  opts = opts || {};
+  const out = [];
+  let moves = [];
+  for (let i = 0; i < (opts.moves || 5); i++) {
+    const t0 = Date.now();
+    const r = await bg.send({ type: 'analyze', engine: 'aggro', fen: START, startFen: START, moves, ms: 120, ponder: true, ...extra });
+    out.push({ uci: r.uci, ponderHit: !!r.ponderHit, late: !!r.late, depth: r.depth, error: r.error || null, ms: Date.now() - t0 });
+    if (!r.uci) break;
+    moves = [...moves, r.uci];
+    await bg.send({ type: 'aggroIdle', startFen: START, moves, ponder: true, showEval: false, ponderMs: 600, ponderWorkers: 2, ponderHashMb: 32, myColor: 'w', ponderUntilMove: false, ...extra });
+    await sleep(i % 3 === 1 ? 60 : 300);
+    const legal = CV.chess.legalMoves(after(moves)).map((m) => m.uci).sort();
+    moves = [...moves, i % 3 === 2 ? legal[1] : legal[0]];
+  }
+  await bg.send({ type: 'aggroInvalidate' });
+  return out;
+}
+const aggroMsgs = (bg) => bg.workers.filter((w) => w.kind === 'aggro').map((w) => w.msgs.join(','));
+
+test('2.0.7: CV.AGGRO_MT = false plays exactly like 2.0.6 (the same moves, timings and worker commands), even with SharedArrayBuffer', async () => {
+  // the 2.0.6 background page (git), with SharedArrayBuffer usable: the threaded engine would be wanted in 2.0.7
+  const { execSync } = require('child_process');
+  const root = path.join(require('os').tmpdir(), 'cv-206-' + process.pid);
+  fs.mkdirSync(root, { recursive: true });
+  for (const f of ['settings.js', 'chessmini.js', 'ponderstats.js', 'background.js']) fs.writeFileSync(path.join(root, f), execSync('git show 2d6b74b:' + f, { cwd: path.join(__dirname, '..') }));
+  const old = makeBackground({ stepMs: 2, sab: true, wasm: { relaxed: false }, cores: 8, root });
+  const off = makeBackground({ stepMs: 2, sab: true, wasm: { relaxed: false }, mt: true, cores: 8, setup: 'CV.AGGRO_MT = false' });
+  const extra = { aggroThreads: 4, aggroHashMb: 32 };
+  const a = await aggroGame(old, extra), b = await aggroGame(off, extra);
+  const strip = (x) => x.map(({ uci, ponderHit, late, depth, error }) => ({ uci, ponderHit, late, depth, error }));
+  assert.deepStrictEqual(strip(b), strip(a));
+  assert.ok(a.some((x) => x.ponderHit) && a.some((x) => !x.ponderHit), 'the game had hits and searches: ' + JSON.stringify(strip(a)));
+  for (let i = 0; i < a.length; i++) assert.ok(Math.abs(a[i].ms - b[i].ms) < 40, 'move ' + i + ': ' + a[i].ms + ' vs ' + b[i].ms + ' ms');
+  // the main worker's commands exactly; the ponder workers share one queue, so which of them took which ranking scan
+  // depends on the timers: the same workers, and the same requests in total
+  assert.deepStrictEqual(aggroMsgs(off)[0], aggroMsgs(old)[0], 'the main worker got the same commands');
+  assert.strictEqual(aggroMsgs(off).length, aggroMsgs(old).length, 'as many AggroChess workers');
+  const all = (bg) => aggroMsgs(bg).join(',').split(',').sort().join(',');
+  assert.strictEqual(all(off), all(old), 'the same requests in total');
+  assert.strictEqual(off.workers.filter((w) => w.kind === 'aggromt').length, 0, 'the threaded build is never loaded');
+  const d = await off.send({ type: 'aggroDebug' });
+  assert.deepStrictEqual([d.aggro.mt.enabled, d.aggro.mt.active, d.aggro.mt.starts], [false, false, 0]);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('2.0.7: aggroThreads 4 with SharedArrayBuffer: the threaded engine (main + 3 parked helpers), shared-hash ponder slots, stops through the stop word, no worker terminated', async () => {
+  const bg = makeBackground({ stepMs: 2, sab: true, wasm: { relaxed: false }, mt: true, cores: 8 });
+  const res = await aggroGame(bg, { aggroThreads: 4, aggroHashMb: 64 }, { moves: 6 });
+  assert.ok(res.every((x) => x.uci && !x.error), JSON.stringify(res));
+  const mt = bg.workers.filter((w) => w.kind === 'aggromt');
+  const roles = (r) => mt.filter((w) => w.role === r);
+  assert.strictEqual(roles('main').length, 1);
+  assert.deepStrictEqual(roles('helper').map((w) => w.slot), [1, 2, 3]);
+  assert.ok(roles('ponder').length >= 1 && roles('ponder').every((w) => w.slot >= 7 && w.slot <= 13), 'ponder slots 7-13');
+  assert.strictEqual(bg.workers.filter((w) => w.kind === 'aggro').length, 0, 'no 2.0.6 AggroChess worker');
+  assert.ok(mt.every((w) => !w.terminated), 'no instance of the shared engine was terminated');
+  assert.ok(roles('ponder').some((w) => w.stopsSeen), 'ponder searches were ended by their stop word');
+  assert.strictEqual(roles('main')[0].msgs.filter((x) => x === 'think').length, res.filter((x) => !x.ponderHit).length);
+  const d = await bg.send({ type: 'aggroDebug' });
+  const m = d.aggro.mt;
+  assert.deepStrictEqual([m.active, m.sharedPonder, m.file, m.helpersParked, m.threads, m.hashMb, m.failures.length, m.failed], [true, true, 'engine/aggrochess-mt-simd.wasm', 3, 4, 64, 0, null]);
+  assert.ok(m.maxMemory >= 512 * 1048576, 'a shared memory maximum: ' + m.maxMemory);
+  assert.strictEqual(d.ponder.aggroWorkers.killed, 0, 'no ponder worker killed');
+  assert.ok(d.ponder.interrupt.stops > 0 && d.ponder.interrupt.failed === 0, JSON.stringify(d.ponder.interrupt));
+  // the panel lowers the threads and turns pondering off: the next search runs on the 2.0.6 worker, the whole shared
+  // engine is shut down together (every instance, at once)
+  const r = await bg.send({ type: 'analyze', engine: 'aggro', fen: START, startFen: START, moves: [], ms: 60, ponder: false, aggroThreads: 1 });
+  assert.ok(r.uci && !r.error);
+  assert.ok(mt.every((w) => w.terminated === 1), 'all instances terminated once, together');
+  assert.strictEqual(bg.workers.filter((w) => w.kind === 'aggro' && !w.dead).length, 1, 'the 2.0.6 main worker plays');
+  assert.strictEqual(bg.get('aggroMtDbg.failed'), null, 'a settings change is not a failure');
+});
+
+test('2.0.7: threads change while idle = config to the main instance (more helpers started); hash capped by the memory', async () => {
+  const bg = makeBackground({ stepMs: 2, sab: true, wasm: { relaxed: false }, mt: true, cores: 8 });
+  const ask = (x) => bg.send({ type: 'analyze', engine: 'aggro', fen: START, startFen: START, moves: [], ms: 40, ponder: false, ...x });
+  await ask({ aggroThreads: 2, aggroHashMb: 32 });
+  const main = bg.workers.find((w) => w.kind === 'aggromt' && w.role === 'main');
+  assert.strictEqual(bg.workers.filter((w) => w.role === 'helper').length, 1);
+  await ask({ aggroThreads: 5, aggroHashMb: 128 });
+  assert.strictEqual(bg.workers.filter((w) => w.role === 'helper').length, 4, 'three more helpers');
+  assert.deepStrictEqual([main.threads, main.hashMb], [5, 128]);
+  assert.strictEqual(bg.workers.filter((w) => w.kind === 'aggromt' && w.role === 'main').length, 1, 'the same engine');
+  assert.ok(bg.CV.aggroHashCap(512, { helpers: 6, ponders: 7 }) < 256 && bg.CV.aggroHashCap(2048, { helpers: 6, ponders: 7 }) === 256);
+});
+
+test('2.0.7: failures fall back to the 2.0.6 worker, silently and for good: start, helpers that do not park, a trap', async () => {
+  for (const [fail, setup, reason] of [[{ start: 'main' }, '', /start/], [{ noPark: true }, 'CV.AGGRO_MT_HELPER_PARK_MS = 50', /parked 0 of 3/], [{ trap: 'main' }, '', /unreachable/]]) {
+    const bg = makeBackground({ stepMs: 2, sab: true, wasm: { relaxed: false }, mt: true, cores: 8, mtFail: fail, setup });
+    const ask = (moves) => bg.send({ type: 'analyze', engine: 'aggro', fen: START, startFen: START, moves, ms: 60, ponder: false, aggroThreads: 4 });
+    const r1 = await ask([]);
+    assert.ok(r1.uci && !r1.error, JSON.stringify(fail) + ': the move is still played: ' + JSON.stringify(r1));
+    const r2 = await ask(['e2e4', 'e7e5']);
+    assert.ok(r2.uci && !r2.error);
+    const failed = bg.get('aggroMtDbg.failed');
+    assert.ok(reason.test(failed), JSON.stringify(fail) + ' -> ' + failed);
+    const mt = bg.workers.filter((w) => w.kind === 'aggromt');
+    assert.ok(mt.every((w) => w.terminated === 1), 'the whole shared engine went at once');
+    assert.strictEqual(bg.workers.filter((w) => w.kind === 'aggro' && !w.dead).length, 1, 'the 2.0.6 main worker plays');
+    assert.strictEqual(bg.get('aggroMtDbg.starts'), 1, 'not tried again');
+    const d = await bg.send({ type: 'aggroDebug' });
+    assert.ok(d.aggro.mt.failures.length === 1 && !d.aggro.mt.active);
+  }
+});
+
+test('2.0.7: a ponder instance whose search ignores its stop word: after CV.AGGRO_MT_RETIRE_MS the whole engine is shut down (never one instance)', async () => {
+  const bg = makeBackground({ stepMs: 2, sab: true, wasm: { relaxed: false }, mt: true, cores: 8, mtFail: { ignoreStop: 'ponder' }, setup: 'CV.AGGRO_MT_RETIRE_MS = 100' });
+  const moves = ['e2e4'];
+  await bg.send({ type: 'analyze', engine: 'aggro', fen: START, startFen: START, moves: [], ms: 40, ponder: true, aggroThreads: 2 });
+  await bg.send({ type: 'aggroIdle', startFen: START, moves, ponder: true, showEval: false, ponderMs: 2000, ponderWorkers: 2, ponderHashMb: 32, myColor: 'w', ponderUntilMove: false, aggroThreads: 2 });
+  await sleep(400);
+  const legal = CV.chess.legalMoves(after(moves)).map((m) => m.uci).sort();
+  const r = await bg.send({ type: 'analyze', engine: 'aggro', fen: START, startFen: START, moves: [...moves, legal[5]], ms: 60, ponder: true, aggroThreads: 2 });
+  assert.ok(r.uci && !r.error, JSON.stringify(r));
+  const mt = bg.workers.filter((w) => w.kind === 'aggromt');
+  assert.ok(mt.every((w) => !w.terminated), 'stopped, not terminated');
+  await sleep(250);
+  assert.ok(/did not stop/.test(bg.get('aggroMtDbg.failed')), bg.get('aggroMtDbg.failed'));
+  assert.ok(mt.every((w) => w.terminated === 1), 'then the whole engine, at once');
+});
+
+
+test('2.0.7: a ponder slot stopped while it still starts is freed once ready and reused (no new instance); a ponder slot that fails to start shuts the engine down', async () => {
+  const bg = makeBackground({ stepMs: 2, sab: true, wasm: { relaxed: false }, mt: true, cores: 8, aggroStartMs: 60 });
+  const idle = (moves) => bg.send({ type: 'aggroIdle', startFen: START, moves, ponder: true, showEval: false, ponderMs: 600, ponderWorkers: 2, ponderHashMb: 32, myColor: 'w', ponderUntilMove: false, aggroThreads: 1 });
+  await bg.send({ type: 'analyze', engine: 'aggro', fen: START, startFen: START, moves: [], ms: 40, ponder: true, aggroThreads: 1 });
+  const before = bg.workers.length;
+  await idle(['e2e4']);
+  await bg.send({ type: 'aggroInvalidate' });          // the job and its spares are released while their slots still start
+  await sleep(150);
+  assert.ok(bg.get('aggroMt.ponderFree.length') >= 1, 'freed after ready: ' + bg.get('aggroMt.ponderFree.length'));
+  const made = bg.workers.length - before;
+  await idle(['e2e4']);
+  await sleep(50);
+  assert.strictEqual(bg.workers.length - before, made, 'the next job reuses the stopped slots');
+  assert.ok(bg.get('aggroMtDbg.reused') >= 1);
+  assert.ok(bg.workers.filter((w) => w.kind === 'aggromt').every((w) => !w.terminated));
+
+  const bg2 = makeBackground({ stepMs: 2, sab: true, wasm: { relaxed: false }, mt: true, cores: 8, mtFail: { start: 'ponder' } });
+  await bg2.send({ type: 'analyze', engine: 'aggro', fen: START, startFen: START, moves: [], ms: 40, ponder: true, aggroThreads: 1 });
+  await bg2.send({ type: 'aggroIdle', startFen: START, moves: ['e2e4'], ponder: true, showEval: false, ponderMs: 600, ponderWorkers: 2, ponderHashMb: 32, myColor: 'w', ponderUntilMove: false, aggroThreads: 1 });
+  await sleep(100);
+  assert.ok(/did not start/.test(bg2.get('aggroMtDbg.failed')), bg2.get('aggroMtDbg.failed'));
+  assert.ok(bg2.workers.filter((w) => w.kind === 'aggromt').every((w) => w.terminated === 1));
+  const r = await bg2.send({ type: 'analyze', engine: 'aggro', fen: START, startFen: START, moves: ['e2e4', 'e7e5'], ms: 40, ponder: true, aggroThreads: 1 });
+  assert.ok(r.uci && !r.error, 'the 2.0.6 worker plays on');
+});
 
 run();

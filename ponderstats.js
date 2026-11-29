@@ -10,7 +10,11 @@
 //   lh 1 = a late reply was harvested (played), hd reply depth (hit, or the harvested late reply), md main-search depth,
 //   ot opponent think ms (our move on the board -> their move seen), lm lead ms (ponder job start -> their move),
 //   rk rank of their move in the job's ranked list (0 = first), lat our latency ms (their move seen -> our move on the
-//   board), k worker kills since the previous record { reason: n }, at time (ms since 1970).
+//   board), k worker kills since the previous record { reason: n }, at time (ms since 1970),
+//   fd (2.0.7) the main search's depth at its first info line (threaded AggroChess only).
+// 2.0.7: the run key also has mt (1 = the threaded AggroChess engine ran the main search) and sp (1 = shared-hash
+// pondering); t is AggroChess's effective Lazy SMP thread count, mh its main hash (aggroHashMb). Appended at the end, so
+// keys and files of 2.0.6 still read (the two are then unknown).
 (function (root) {
   'use strict';
   const CV = (root.CV = root.CV || {});
@@ -22,15 +26,15 @@
 
   // [short key, long name] of the run key, in order
   const RUN_FIELDS = [['e', 'engine'], ['w', 'workers'], ['ws', 'setting'], ['t', 'threads'], ['pm', 'ponderMs'], ['px', 'ponderMaxMs'],
-    ['ph', 'ponderHash'], ['mh', 'mainHash'], ['sm', 'mode'], ['b', 'build']];
-  const REC_FIELDS = ['p', 'r', 'd', 'lh', 'hd', 'md', 'ot', 'lm', 'rk', 'lat', 'k', 'at'];
-  const NUM_RUN = new Set(['w', 'ws', 't', 'pm', 'px', 'ph', 'mh']);
+    ['ph', 'ponderHash'], ['mh', 'mainHash'], ['sm', 'mode'], ['b', 'build'], ['mt', 'mt'], ['sp', 'sharedPonder']];
+  const REC_FIELDS = ['p', 'r', 'd', 'lh', 'hd', 'md', 'ot', 'lm', 'rk', 'lat', 'k', 'at', 'fd'];
+  const NUM_RUN = new Set(['w', 'ws', 't', 'pm', 'px', 'ph', 'mh', 'mt', 'sp']);
   const clean = (v) => String(v === null || v === undefined ? '' : v).replace(/[|,;=()\r\n]/g, ' ').trim();
   const num = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 
   CV.ponderStatsNew = () => ({ v: CV.PONDER_STATS_FORMAT, nextGame: 1, dropped: 0, droppedGames: 0, runs: [], games: [] });
 
-  // run object { e, w, ws, t, pm, px, ph, mh, sm, b } <-> key string
+  // run object { e, w, ws, t, pm, px, ph, mh, sm, b, mt, sp } <-> key string
   CV.ponderStatsRunKey = (run) => RUN_FIELDS.map(([k]) => clean(run && run[k])).join('|');
   CV.ponderStatsRunOf = (key) => {
     const parts = String(key).split('|'), out = {};
@@ -170,6 +174,11 @@
         oppMed: CV.ponderStatsMedian(x.recs.map((r) => r.ot)), oppP90: CV.ponderStatsP90(x.recs.map((r) => r.ot)),
         latMed: CV.ponderStatsMedian(x.recs.map((r) => r.lat)), latP90: CV.ponderStatsP90(x.recs.map((r) => r.lat)),
         hitDepthMed: CV.ponderStatsMedian(x.recs.filter((r) => r.d === 'hit').map((r) => r.hd)),
+        // 2.0.7: the main search's depth (at its end, and at its first info line) on a late that was not harvested / a miss
+        lateMainDepthMed: CV.ponderStatsMedian(x.recs.filter((r) => r.d === 'late' && !r.lh).map((r) => r.md)),
+        lateFirstDepthMed: CV.ponderStatsMedian(x.recs.filter((r) => r.d === 'late' && !r.lh).map((r) => r.fd)),
+        missMainDepthMed: CV.ponderStatsMedian(x.recs.filter((r) => r.d === 'miss').map((r) => r.md)),
+        missFirstDepthMed: CV.ponderStatsMedian(x.recs.filter((r) => r.d === 'miss').map((r) => r.fd)),
         kills, buckets,
       };
     });
@@ -186,16 +195,16 @@
     return [line(head), w.map((n) => '-'.repeat(n)).join('-|-'), ...rows.map(line)].join('\n');
   }
   const runText = (run, i) => 'run ' + i + ', ' + RUN_FIELDS.filter(([k]) => k !== 'w').map(([k, name]) => name + ' ' + (run[k] === null || run[k] === undefined || run[k] === '' ? '-' : run[k])).join(', ');
-  const CSV_HEAD = ['game', 'clockSec', 'ply', 'decision', 'lateHarvested', 'harvestDepth', 'hitDepth', 'mainDepth', 'oppThinkMs', 'leadMs', 'rank', 'latencyMs', 'kills', 'at'];
+  const CSV_HEAD = ['game', 'clockSec', 'ply', 'decision', 'lateHarvested', 'harvestDepth', 'hitDepth', 'mainDepth', 'oppThinkMs', 'leadMs', 'rank', 'latencyMs', 'kills', 'at', 'firstDepth'];
   const csvVal = (v) => (v === null || v === undefined ? '' : String(v));
   // The summary table alone (Copy summary).
   CV.ponderStatsSummaryText = function (store) {
     const rows = CV.ponderStatsSummary(store);
-    return table(['workers', 'run', 'engine', 'setting', 'threads', 'ponderMs', 'ponderMaxMs', 'ponderHash', 'mainHash', 'mode', 'build', 'games', 'attempts', 'hits', 'late', 'misses', 'none', 'skipped',
-      'hit%', 'late%', 'miss%', 'lateHarvested', 'oppThinkMed', 'oppThinkP90', 'latencyMed', 'latencyP90', 'hitDepthMed', 'kills'],
-    rows.map((r, i) => [fmtN(r.workers), i + 1, r.run.e || '-', fmtN(r.run.ws), fmtN(r.run.t), fmtN(r.run.pm), fmtN(r.run.px), fmtN(r.run.ph), fmtN(r.run.mh), r.run.sm || '-', r.run.b || '-',
+    return table(['workers', 'run', 'engine', 'setting', 'threads', 'ponderMs', 'ponderMaxMs', 'ponderHash', 'mainHash', 'mode', 'build', 'mt', 'sharedPonder', 'games', 'attempts', 'hits', 'late', 'misses', 'none', 'skipped',
+      'hit%', 'late%', 'miss%', 'lateHarvested', 'oppThinkMed', 'oppThinkP90', 'latencyMed', 'latencyP90', 'hitDepthMed', 'lateMainDepthMed', 'lateFirstDepthMed', 'missMainDepthMed', 'missFirstDepthMed', 'kills'],
+    rows.map((r, i) => [fmtN(r.workers), i + 1, r.run.e || '-', fmtN(r.run.ws), fmtN(r.run.t), fmtN(r.run.pm), fmtN(r.run.px), fmtN(r.run.ph), fmtN(r.run.mh), r.run.sm || '-', r.run.b || '-', fmtN(r.run.mt), fmtN(r.run.sp),
       r.games, r.attempts, r.hits, r.late, r.misses, r.none, r.skipped, fmtN(r.hitPct), fmtN(r.latePct), fmtN(r.missPct), r.lateHarvested,
-      fmtN(r.oppMed), fmtN(r.oppP90), fmtN(r.latMed), fmtN(r.latP90), fmtN(r.hitDepthMed), killsText(r.kills, '; ') || '-']));
+      fmtN(r.oppMed), fmtN(r.oppP90), fmtN(r.latMed), fmtN(r.latP90), fmtN(r.hitDepthMed), fmtN(r.lateMainDepthMed), fmtN(r.lateFirstDepthMed), fmtN(r.missMainDepthMed), fmtN(r.missFirstDepthMed), killsText(r.kills, '; ') || '-']));
   };
   // The whole file. meta: { version, exportedAt, userAgent, hardwareConcurrency }.
   CV.ponderStatsFormat = function (store, meta) {
@@ -230,7 +239,7 @@
         for (const rec of game.recs || []) {
           if (rec.r !== ri) continue;
           out.push([game.g, game.c, rec.p, rec.d, rec.d === 'late' ? (rec.lh ? 1 : 0) : '', rec.lh ? rec.hd : '', rec.d === 'hit' ? rec.hd : '', rec.md, rec.ot, rec.lm, rec.rk, rec.lat,
-            killsText(rec.k, ';'), Number.isFinite(rec.at) ? new Date(rec.at).toISOString() : ''].map(csvVal).join(','));
+            killsText(rec.k, ';'), Number.isFinite(rec.at) ? new Date(rec.at).toISOString() : '', rec.fd].map(csvVal).join(','));
         }
       }
     });
@@ -260,7 +269,7 @@
       head.forEach((h, i) => { o[h] = v[i] === undefined ? '' : v[i]; });
       const rec = { g: num(o.game), c: num(o.clockSec), p: num(o.ply), d: o.decision || null, lh: o.lateHarvested === '1' ? 1 : null,
         hd: num(o.harvestDepth) !== null ? num(o.harvestDepth) : num(o.hitDepth), md: num(o.mainDepth), ot: num(o.oppThinkMs), lm: num(o.leadMs), rk: num(o.rank),
-        lat: num(o.latencyMs), k: null, at: o.at ? Date.parse(o.at) : null };
+        lat: num(o.latencyMs), k: null, at: o.at ? Date.parse(o.at) : null, fd: num(o.firstDepth) };
       if (o.kills) { rec.k = {}; for (const kv of o.kills.split(';')) { const i = kv.lastIndexOf('='); if (i > 0) rec.k[kv.slice(0, i)] = Number(kv.slice(i + 1)); } }
       cur.records.push(rec);
     }

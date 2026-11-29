@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const ROOT = path.join(__dirname, '..');
+const CV = require('./_load').load();
 
 // The 10 bench positions (§3). FEN 2 is in AggroChess's opening book (a book move, no search).
 const BENCH_FENS = [
@@ -34,12 +35,18 @@ function aggro(file, opts = {}) {
   } };
   const bytes = fs.readFileSync(path.isAbsolute(file) ? file : path.join(ROOT, file));
   const module = new WebAssembly.Module(bytes);
+  // 2.0.7: the threaded build imports a shared memory; this instance is its main one (slot 0, see src/mt.rs)
+  const lim = CV.wasmMemoryImport(bytes);
+  const memory = lim ? (opts.memory || new WebAssembly.Memory({ initial: lim.initial, maximum: opts.maxPages || lim.maximum, shared: true })) : null;
+  if (memory) imports.env.memory = memory;
   const ex = new WebAssembly.Instance(module, imports).exports;
+  if (memory) { ex.mt_layout(); ex.mt_slot_init(0, 0); if (opts.threads) ex.set_threads(opts.threads); }
+  const buf = () => (memory || ex.memory).buffer;
   const enc = new TextEncoder(), dec = new TextDecoder();
-  const write = (str) => { const b = enc.encode(str); new Uint8Array(ex.memory.buffer, ex.io_ptr(), b.length).set(b); return b.length; };
-  const read = (n) => dec.decode(new Uint8Array(ex.memory.buffer, ex.io_ptr(), n).slice());
+  const write = (str) => { const b = enc.encode(str); new Uint8Array(buf(), ex.io_ptr(), b.length).set(b); return b.length; };
+  const read = (n) => dec.decode(new Uint8Array(buf(), ex.io_ptr(), n).slice());
   return {
-    ex, calls, module,
+    ex, calls, module, memory, mt: !!memory,
     reseed: (v) => { s = v === undefined ? 12345 : v; },     // the random sequence from the start again (after a warm-up)
     resetClock: () => { t = 0; },
     pos: (text) => ex.set_position(write(text)),
@@ -65,8 +72,8 @@ const nodesOf = (info) => +((/ nodes (\d+)/.exec(info || '') || [0, 0])[1]);
 // set_position(fen|), think_depth(D, 3500) and the nodes of last_info(). A book move does not search, so its
 // last_info() is still the line of the search before (that is how the published totals were counted).
 // Returns { nodes, moves: ['e5g6', 'f3g5(book)', ...], ms }.
-function signature(file, depth) {
-  const e = aggro(file, { clock: 'real' });
+function signature(file, depth, opts) {
+  const e = aggro(file, { clock: 'real', ...(opts || {}) });
   if (typeof e.ex.last_info !== 'function') throw new Error(file + ': no last_info export (an engine build from before 2.0.2?)');
   e.ex.set_tt_mb(32);
   e.pos(BENCH_FENS[0] + '|');

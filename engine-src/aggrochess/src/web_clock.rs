@@ -22,8 +22,8 @@ extern "C" {
 }
 
 /// The latest js_now() value and the time of the next js_poll() (f64 bits), so polling needs no clock read of its own.
-static LAST_NOW: AtomicU64 = AtomicU64::new(0);
-static NEXT_POLL: AtomicU64 = AtomicU64::new(0);
+#[cfg_attr(target_feature = "atomics", thread_local)] static LAST_NOW: AtomicU64 = AtomicU64::new(0);
+#[cfg_attr(target_feature = "atomics", thread_local)] static NEXT_POLL: AtomicU64 = AtomicU64::new(0);
 /// js_poll() is called at most this often (ms of the page's clock).
 pub const POLL_EVERY_MS: f64 = 8.0;
 
@@ -37,7 +37,7 @@ fn now_ms() -> f64 {
 
 /// Called right after a clock read (the search's time check): asks the page whether to stop, at most every
 /// POLL_EVERY_MS. True = stop now.
-#[inline]
+#[inline] #[cfg(not(target_feature = "atomics"))]
 pub fn poll_stop() -> bool {
     let now = f64::from_bits(LAST_NOW.load(Ordering::Relaxed));
     if now < f64::from_bits(NEXT_POLL.load(Ordering::Relaxed)) {
@@ -84,4 +84,12 @@ impl std::ops::Add<Duration> for Instant {
     fn add(self, d: Duration) -> Instant {
         Instant(self.0 + d.as_secs_f64() * 1000.0)
     }
+}
+
+/// ChessVision 2.0.7, threaded build: the stop comes through shared memory (this instance's stop word, see
+/// src/mt.rs), read with one atomic load at every clock check; no import call.
+#[cfg(target_feature = "atomics")]
+#[inline]
+pub fn poll_stop() -> bool {
+    crate::mt::stop_requested()
 }
