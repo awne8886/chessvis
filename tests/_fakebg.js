@@ -80,6 +80,7 @@ function makeBackground(opts = {}) {
       if (m.type === 'init') {
         this.msgs.push('init');
         this.role = m.role; this.slot = m.slot;
+        this.options = m.options || null; this.initOptions = m.options || null;   // 2.0.8
         const L = m.role === 'main' ? { version: 1, maxSlots: 16, ctl: 1024, ctlRows: 6, bootStacks: 65536, bootStack: 65536, tlsArea: 2097152, tlsMax: 131072 } : m.layout;
         this.ctl = new Int32Array(m.memory.buffer, L.ctl, L.ctlRows * L.maxSlots); this.L = L;
         if (fail.start === m.role) { setTimeout(() => this.emit({ type: 'error', fatal: true, message: 'fake: start failed' }), 1); return; }
@@ -94,6 +95,7 @@ function makeBackground(opts = {}) {
       if (m.type === 'stats') { this.emit({ type: 'stats', id: m.id, memoryBytes: 123, helpersParked: 0, helpersUsed: 0, stacks: { 0: 1000 }, lastInfo: '' }); return; }
       if (m.type === 'think') {
         this.msgs.push('think');
+        (this.thinkOpts = this.thinkOpts || []).push(JSON.stringify(this.options || null));   // 2.0.8: the options this search ran with
         if (fail.trap === this.role && !this.trapped) { this.trapped = true; setTimeout(() => this.emit({ type: 'error', id: m.id, fatal: true, message: 'fake: unreachable' }), 2); return; }
         const posOf = (x) => CV.replayUci(x.fen || CV.STANDARD_START_FEN, x.moves || []).pos;
         const ms = m.soft || m.ms, b = best(posOf(m)), t0 = Date.now();
@@ -160,7 +162,9 @@ function makeBackground(opts = {}) {
     aggro(m) {
       const posOf = (x) => CV.replayUci(x.fen || CV.STANDARD_START_FEN, x.moves || []).pos;
       this.msgs.push(m.type);                                // 2.0.2: what this AggroChess worker was asked, in order
-      if (m.type === 'init') { setTimeout(() => this.emit({ type: 'ready', how: 'module', warmMs: 1, steps: true, interruptible: !!opts.aggroInterruptible }), opts.aggroStartMs || 0); return; }
+      if (m.type === 'init') { this.options = m.options || null; this.initOptions = m.options || null; setTimeout(() => this.emit({ type: 'ready', how: 'module', warmMs: 1, steps: true, interruptible: !!opts.aggroInterruptible, optionsSupported: true }), opts.aggroStartMs || 0); return; }
+      // 2.0.8: engine options (between searches: this fake answers messages in order)
+      if (m.type === 'options') { this.options = m.values || null; this.emit({ type: 'options', id: m.id, optionsSupported: true, applied: m.values ? { ...m.values, dev: undefined } : null, dev: {}, rejected: [] }); return; }
       if (m.type === 'stop') {                              // 2.0.2: an interruptible worker answers a running think at once
         const t = this.running && this.running.get(m.id);
         if (opts.aggroInterruptible && !opts.aggroIgnoreStop && t) { clearTimeout(t.timer); this.running.delete(m.id); setTimeout(() => t.answer(true), 3); }
@@ -174,6 +178,7 @@ function makeBackground(opts = {}) {
         return;
       }
       if (m.type === 'think') {
+        (this.thinkOpts = this.thinkOpts || []).push(JSON.stringify(this.options || null));   // 2.0.8
         const ms = m.soft || m.ms;
         const b = best(posOf(m));
         this.thinks = (this.thinks || 0) + 1;

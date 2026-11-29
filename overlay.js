@@ -51,6 +51,11 @@ details[open] summary .arrow { transform: rotate(90deg); }
 .btn { padding: 5px 10px; border-radius: 6px; background: #222a28; border: 1px solid #2f3a37; color: #d3dad5; }
 .btn:hover { background: #2a3431; }
 .btn:focus-visible { outline: 2px solid #5ec4b0; outline-offset: 1px; }
+.btn[aria-pressed=true] { background: #2f3a37; border-color: #5ec4b0; color: #e4e8e3; }
+.presets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.presets .btn { flex: 1 1 7.5em; }
+details.subdet { margin-top: 8px; }
+details.subdet summary { font-weight: 500; color: #c7cfca; }
 .importbox { display: none; margin-top: 8px; }
 .importbox.open { display: block; }
 .ta { width: 100%; background: #101514; color: #d3dad5; border: 1px solid #2f3a37; border-radius: 6px; padding: 6px;
@@ -226,12 +231,63 @@ details[open] summary .arrow { transform: rotate(90deg); }
     // PONDER_STATS (temporary) end
 
 
+    // ---- 2.0.8: AggroChess presets and engine tuning (top of the AggroChess options) ----
+    // A preset button saves its keys through the same path as a slider (one onChange = one save, one message); the label
+    // is derived from the values (CV.aggroPresetOf), so moving any of these sliders shows Custom.
+    const presetLabel = el('span', { class: 'val' });
+    const presetBtns = Object.keys(CV.AGGRO_PRESETS).map((name) => {
+      const b = el('button', { type: 'button', class: 'btn', 'aria-pressed': 'false' }, CV.AGGRO_PRESET_LABELS[name]);
+      b.addEventListener('click', () => opts.onChange({ ...CV.AGGRO_PRESETS[name] }));
+      b.dataset.preset = name;
+      return b;
+    });
+    const presetNote = el('p', { class: 'note' });
+    sync.push((c) => {
+      const p = CV.aggroPresetOf(c);
+      const dev = CV.parseAggroDevOptions(c.aggroDevOptions).list.length;
+      presetLabel.textContent = CV.AGGRO_PRESET_LABELS[p] + (p === 'custom' && CV.aggroEngineOptions(c).key === CV.AGGRO_OPTIONS_DEFAULT_KEY ? ' (engine defaults)' : '') + (dev ? ' + dev knobs' : '');
+      presetBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.preset === p)));
+      presetNote.textContent = 'Tal\u2019s look and the deep searches run when a move may take at least ' + fmtS(c.aggroDeepMinMs) + ' (Tal\u2019s look: ' + fmtS(c.aggroLookMinMs) +
+        '). Bullet Tal: from 1.3 s, Think time 1 s, clock on. Classic: from 4 s, Think time 4 s. The clock rules that keep you from losing on time are the same in both.';
+    });
+    const devBox = el('textarea', { class: 'ta', rows: '3', spellcheck: 'false', placeholder: 'x_sacbonus 400\nx_contempt 80', 'aria-label': 'Developer knobs' });
+    const devMsg = el('p', { class: 'msg' });
+    sync.push((c) => { if (shadow.activeElement !== devBox) devBox.value = c.aggroDevOptions || ''; });
+    const devApply = el('button', { type: 'button', class: 'btn' }, 'Apply knobs');
+    devApply.addEventListener('click', () => {
+      const r = CV.parseAggroDevOptions(devBox.value);
+      devMsg.textContent = (r.list.length ? r.list.length + ' knob(s) applied' : 'knobs off') + (r.errors.length ? '; ignored: ' + r.errors.join(', ') : '');
+      devBox.value = r.text;
+      opts.onChange({ aggroDevOptions: r.text });
+    });
+    const devClear = el('button', { type: 'button', class: 'btn' }, 'Clear');
+    devClear.addEventListener('click', () => { devBox.value = ''; devMsg.textContent = 'knobs off'; opts.onChange({ aggroDevOptions: '' }); });
+    const fmtMove = (v) => 'move ' + v;
+    const tuningDet = el('details', { class: 'subdet' },
+      el('summary', {}, el('span', {}, el('span', { class: 'arrow' }, '\u25b8'), 'Engine tuning')),
+      el('div', { class: 'group' },
+        slider('aggroDeepMinMs', 'Deep mode from', fmtS),
+        slider('aggroLookMinMs', 'Tal\u2019s look from', fmtS),
+        slider('aggroPressureStart', 'Sacrifice pressure from', fmtMove),
+        slider('aggroAfterSacBonus', 'Bonus after a sacrifice', fmtInt),
+        slider('aggroRescueTtMb', 'Rescue look hash', (v) => v + ' MB'),
+        el('p', { class: 'note' }, 'Deep mode / Tal\u2019s look: from this hard time limit per move (AggroChess: 4 s). Sacrifice pressure: until AggroChess has sacrificed in the game, its appetite grows from this move on (20). Bonus after a sacrifice: its sacrifice bonus once it has sacrificed (60; more = more sacrifices per game, less strength). Rescue look hash: the table of each move the rescue look checks (64 MB; smaller fits a phone).'),
+        el('div', { class: 'sub' }, 'Developer knobs (experimental)'),
+        devBox,
+        el('div', { class: 'btns' }, devApply, devClear),
+        devMsg,
+        el('p', { class: 'note' }, 'AggroChess\u2019s hidden test settings (upstream: only with the AGGRO_DEV environment variable), one \u201cname value\u201d per line: x_sacbonus, x_aggression, x_contempt, x_tallook, x_prime, x_mateprobe, x_fortress, swindle and the other x_* names of AggroChess 4.6.1. Untested combinations can weaken the engine; empty = off. Copy debug info: aggro.options.')));
+
     // ---- AggroChess options (visible only for AggroChess) ----
     const evalLine = el('p', { class: 'evalline', 'aria-live': 'polite' });
     const warnLine = el('p', { class: 'note warnline' });
     const aggroDet = el('details', {},
       el('summary', {}, el('span', {}, el('span', { class: 'arrow' }, '\u25b8'), 'AggroChess options')),
       el('div', { class: 'group' },
+        el('div', { class: 'row' }, el('span', { class: 'lab' }, 'Preset'), presetLabel),
+        el('div', { class: 'presets' }, ...presetBtns),
+        presetNote,
+        tuningDet,
         toggle('aggroUseClock', 'Use the game clock'),
         toggle('aggroPonder', 'Ponder on opponent\u2019s time'),
         toggle('earlyPonder', 'Ponder as soon as the move is chosen'),

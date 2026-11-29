@@ -583,6 +583,10 @@ function spawnAggroWorker(label, ttMb, mt) {
   const h = { kind: 'aggro', label, ttMb: ttMb || null, steps: false, worker: null, dead: false, pending: new Map(), seq: 0,
     gen: typeof ponderGen === 'number' ? ponderGen : 0, isReady: false, searched: new Set(), interruptible: false, idleWaiters: [] };
   if (mt) { h.mt = true; h.mtEngine = mt.eng; h.slot = mt.slot; h.role = mt.role; if (mt.reuse) { h.seq = mt.reuse.seq; h.gen = mt.reuse.gen; } }
+  // 2.0.8: the engine options this worker has (or will have once its queued requests ran); see aggroEnsureOptions. A new
+  // worker gets the current ones in its init (nothing at the defaults: the 2.0.7 init); a reused slot keeps its own.
+  h.optionsKey = mt && mt.reuse ? (mt.reuse.optionsKey || CV.AGGRO_OPTIONS_DEFAULT_KEY) : aggroOpt.key;
+  const initOptions = aggroOpt.values ? { options: aggroOpt.values } : {};
   if (label === 'ponder' && !(mt && mt.reuse)) ponderDbg.aggroSpawns++;
   // waiters for a set of requests to be answered (stopAll)
   const notifyIdle = () => {
@@ -603,7 +607,7 @@ function spawnAggroWorker(label, ttMb, mt) {
     const timer = setTimeout(() => fail('worker did not start within ' + AGGRO_START_TIMEOUT_MS + ' ms'), AGGRO_START_TIMEOUT_MS);
     const onMsg = (e) => {
       const m = e.data || {};
-      if (m.type === 'ready') { h.how = m.how || null; h.warmMs = m.warmMs; h.steps = !!m.steps; h.isReady = true; h.interruptible = !!m.interruptible; h.readyInfo = m; aggroDbg.workerStarts++; aggroDbg.lastStart = { label, how: h.how, warmMs: h.warmMs, interruptible: h.interruptible, mt: !!mt }; settle(resolve); return; }
+      if (m.type === 'ready') { h.how = m.how || null; h.warmMs = m.warmMs; h.steps = !!m.steps; h.isReady = true; h.interruptible = !!m.interruptible; h.readyInfo = m; aggroDbg.workerStarts++; aggroDbg.lastStart = { label, how: h.how, warmMs: h.warmMs, interruptible: h.interruptible, mt: !!mt }; aggroOptionsNote(h, m); settle(resolve); return; }
       if (m.type === 'error' && !settled) { fail(m.message || 'worker error'); return; }
       if (mt && m.type === 'error' && m.fatal) { aggroMtFatal(mt.eng, label + ' (slot ' + mt.slot + '): ' + (m.message || 'error')); return; }
       const p = h.pending.get(m.id);
@@ -625,7 +629,7 @@ function spawnAggroWorker(label, ttMb, mt) {
     if (mt) {                                                   // 2.0.7: the slot record routes the worker's messages (aggroMtSlot)
       mt.eng.slotFor(mt.slot, mt.role, h.worker).attach(h);
       try { h.worker.postMessage({ type: 'init', module: mt.eng.module, memory: mt.eng.memory, slot: mt.slot, role: mt.role, layout: mt.eng.layout,
-        stackMb: CV.AGGRO_SLOT_STACK_MB, ttMb: ttMb || 0, threads: mt.threads || 1 }); }
+        stackMb: CV.AGGRO_SLOT_STACK_MB, ttMb: ttMb || 0, threads: mt.threads || 1, ...(mt.role === 'helper' ? {} : initOptions) }); }
       catch (e) { fail('could not start worker: ' + ((e && e.message) || e)); }
       return;
     }
@@ -634,7 +638,7 @@ function spawnAggroWorker(label, ttMb, mt) {
     // or compiling failed, send null so the worker falls back.
     aggroModuleFor().then((module) => {
       if (h.dead || settled) return;
-      const init = { type: 'init', module, file: aggroModuleInfo.file || AGGRO_WASM_FALLBACK, ttMb: h.ttMb };
+      const init = { type: 'init', module, file: aggroModuleInfo.file || AGGRO_WASM_FALLBACK, ttMb: h.ttMb, ...initOptions };
       try { h.worker.postMessage(init); }
       catch (e) {
         aggroDbg.moduleSendFailures++;
@@ -770,10 +774,46 @@ const aggroMtDbg = { file: null, maxMemory: null, needMb: null, slots: 0, helper
 const aggroCfg = { threads: CV.DEFAULTS.aggroThreads, hashMb: CV.DEFAULTS.aggroHashMb, ponder: CV.DEFAULTS.aggroPonder };
 function aggroCfgFrom(msg) {
   if (!msg) return;
+  aggroOptionsFrom(msg);                                       // 2.0.8
   const v = CV.sanitize({ aggroThreads: msg.aggroThreads, aggroHashMb: msg.aggroHashMb });
   if (msg.aggroThreads !== undefined && v.aggroThreads) aggroCfg.threads = v.aggroThreads;
   if (msg.aggroHashMb !== undefined && v.aggroHashMb) aggroCfg.hashMb = v.aggroHashMb;
   if ((msg.type === 'analyze' || msg.type === 'aggroIdle' || msg.type === 'warm') && msg.ponder !== undefined) aggroCfg.ponder = !!msg.ponder;
+}
+// 2.0.8: the engine options the page's settings ask for (CV.aggroEngineOptions: the five values + the experimental
+// AGGRO_DEV knobs). Every AggroChess worker (main, ponder, spares; threaded slots too) gets them: a new one in its init, a
+// live one with an { type: 'options' } request, which its queue runs before any later search (aggroEnsureOptions). At the
+// defaults nothing is sent (the 2.0.7 commands). Threaded engine: the shared values are stored by the main instance only
+// (src/lib.rs), the per-instance ones by each instance.
+let aggroOpt = CV.aggroEngineOptions({});
+const aggroOptDbg = { changes: 0, sent: 0, supported: null, applied: null, dev: null, rejected: [], deepLast: null, deepSearches: 0, mainSearches: 0 };
+function aggroOptionsFrom(msg) {
+  if (!msg || !msg.aggroOpts || typeof msg.aggroOpts !== 'object') return;
+  const next = CV.aggroEngineOptions(msg.aggroOpts);
+  if (next.key === aggroOpt.key) return;
+  aggroOpt = next;
+  aggroOptDbg.changes++;
+  // every live worker now (each applies it between its searches); spares and stopped slots also when they are claimed
+  const live = [aggroMain, ...ponderSpares, ...ponderActive, ...ponderCancelling];
+  for (const w of live) if (w && w.kind === 'aggro') aggroEnsureOptions(w);
+}
+// Sends the current options to a worker whose options differ. The request is queued like a search request, so a search
+// asked for after this call runs with them (the check where a worker is claimed: main search, ponderClaim, top-up).
+function aggroEnsureOptions(w) {
+  if (!w || w.dead || w.kind !== 'aggro' || w.optionsKey === aggroOpt.key) return;
+  if (w.role === 'helper') return;                               // helpers use the context of the search they work for
+  w.optionsKey = aggroOpt.key;
+  aggroOptDbg.sent++;
+  const label = w.label;
+  w.request({ type: 'options', values: aggroOpt.values }, AGGRO_QUICK_REQ_MS).then((r) => { if (label === 'main') aggroOptionsNote(w, r); }, () => {});
+}
+// what a worker reported (ready / options): kept for Copy debug info (the main worker's)
+function aggroOptionsNote(w, m) {
+  if (!m || w.label !== 'main') return;
+  aggroOptDbg.supported = m.optionsSupported === undefined ? null : !!m.optionsSupported;
+  const r = m.type === 'options' ? m : m.options;
+  if (r && r.applied) { aggroOptDbg.applied = r.applied; aggroOptDbg.dev = r.dev || null; aggroOptDbg.rejected = r.rejected || []; }
+  else if (m.type === 'ready' && !r) { aggroOptDbg.applied = null; aggroOptDbg.dev = null; aggroOptDbg.rejected = []; }   // started at the defaults
 }
 const aggroThreadsEff = () => CV.aggroThreadCount(aggroCfg.threads, typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined, sfSab.ok);
 const aggroMtWantedNow = () => CV.aggroMtWanted({ mtOn: CV.AGGRO_MT, sabOk: sfSab.ok, failed: !!aggroMtDbg.failed, threads: aggroThreadsEff(),
@@ -802,6 +842,7 @@ function aggroMtModule() {
 function aggroMtSlotRecord(eng, k, role, worker) {
   const rec = { k, role, worker, handle: null, draining: new Set(), drainTimer: null, gen: 0, seq: 0, free: false };
   rec.attach = (h) => { rec.handle = h; rec.free = false; worker.onmessage = (e) => rec.dispatch(e); };
+  rec.optionsKey = CV.AGGRO_OPTIONS_DEFAULT_KEY;                // 2.0.8: the options this slot's instance has (kept while it is free)
   rec.dispatch = (e) => {
     const m = (e && e.data) || {};
     if (m.type === 'error' && m.fatal && !(rec.handle && !rec.handle.isReady)) { aggroMtFatal(eng, role + ' (slot ' + k + '): ' + (m.message || 'error')); return; }
@@ -900,6 +941,7 @@ function aggroMtMain() {
   f.kill = (why) => { if (!f.dead) aggroMtTeardown(eng, why || 'main killed', why !== 'idle' && why !== 'config'); };
   f.newGame = (gen) => { f.gen = gen; f.request({ type: 'clear' }, AGGRO_QUICK_REQ_MS).catch(() => {}); };
   Object.defineProperty(f, 'pending', { get: () => (f.inner ? f.inner.pending : new Map()) });
+  Object.defineProperty(f, 'optionsKey', { get: () => (f.inner ? f.inner.optionsKey : aggroOpt.key), set: (v) => { if (f.inner) f.inner.optionsKey = v; } });   // 2.0.8
   box.h = f;
   eng.main = f;
   return f;
@@ -963,8 +1005,8 @@ function aggroMtRetire(h, why) {
   aggroMtDbg.retired++;
   if (!rec || rec.handle !== h) return;
   // still starting: the handle keeps the slot until its 'ready' (routed to it), then the slot is free
-  if (!h.isReady) { h.ready.then(() => { if (!eng.dead && rec.handle === h) { rec.handle = null; rec.gen = h.gen; rec.seq = h.seq; aggroMtFreeSlot(eng, rec); } }, () => {}); return; }
-  rec.handle = null; rec.gen = h.gen; rec.seq = h.seq;
+  if (!h.isReady) { h.ready.then(() => { if (!eng.dead && rec.handle === h) { rec.handle = null; rec.gen = h.gen; rec.seq = h.seq; rec.optionsKey = h.optionsKey; aggroMtFreeSlot(eng, rec); } }, () => {}); return; }
+  rec.handle = null; rec.gen = h.gen; rec.seq = h.seq; rec.optionsKey = h.optionsKey;
   if (!ids.length) { aggroMtFreeSlot(eng, rec); return; }
   for (const id of ids) rec.draining.add(id);
   rec.retiredAt = Date.now();
@@ -1375,7 +1417,7 @@ function ponderClaim(n, prefer) {
   while (got.length < n) got.push(ponderSpawn());
   for (const w of got) {
     if (w.gen !== ponderGen) w.newGame(ponderGen);       // a new game began since this worker last searched (sf: ucinewgame, aggro: clear)
-    if (w.kind === 'aggro') { if (!w.isReady) ponderDbg.claimCold++; w.searched = new Set(); }
+    if (w.kind === 'aggro') { if (!w.isReady) ponderDbg.claimCold++; w.searched = new Set(); aggroEnsureOptions(w); }   // 2.0.8: never a search with other options
   }
   ponderActive.push(...got);
   return got;
@@ -1616,6 +1658,7 @@ function aggroHitTopUp(msg, e, t0) {
   if (!plan || !plan.search) return null;
   return startHitTopUp('aggro', e, plan.ms, async () => {
     const h = await aggroMainReady();
+    aggroEnsureOptions(h);                                     // 2.0.8
     const r = await h.request({ type: 'think', ...aggroPosition(msg), ms: plan.ms }, plan.ms * AGGRO_THINK_FACTOR + AGGRO_THINK_MARGIN_MS);
     return aggroResult(r);
   });
@@ -1690,10 +1733,10 @@ async function analyzeAggroNow(msg) {
     const req = b.hard ? { type: 'think', ...pos, soft: b.soft, hard: b.hard, ms: b.hard } : { type: 'think', ...pos, ms: b.ms };
     const reqMs = b.hard ? req.hard : req.ms;
     aggroDbg.lastBudget = b;
-    const ask = (w) => w.request(req, reqMs * AGGRO_THINK_FACTOR + AGGRO_THINK_MARGIN_MS).catch((e) => {
+    const ask = (w) => { aggroEnsureOptions(w); return w.request(req, reqMs * AGGRO_THINK_FACTOR + AGGRO_THINK_MARGIN_MS).catch((e) => {
       if (/no answer within/.test(e.message)) { w.kill(); if (aggroMain === w) aggroMain = null; }   // wasm think() blocks: only a new worker helps
       throw e;
-    });
+    }); };
     let r;
     try { r = await ask(h); }
     catch (e) {
@@ -1703,6 +1746,8 @@ async function analyzeAggroNow(msg) {
       r = await ask(h);
     }
     const res = aggroResult(r);
+    // 2.0.8: did the main search run in deep mode? (the engine's get_option('deep'); undefined from an older build)
+    if (r && r.type === 'bestmove' && r.deep !== undefined && r.score !== 'book') { aggroOptDbg.mainSearches++; aggroOptDbg.deepLast = r.deep; if (r.deep) aggroOptDbg.deepSearches++; }
     if (res && warn) res.verifyWarning = warn;
     return res;
   } catch (e) {
@@ -2345,6 +2390,9 @@ api.runtime.onMessage.addListener((msg, sender) => {
         stopMs: ponderDbg.stopMs.slice(), lateStops: ponderDbg.lateStops, lateStopHits: ponderDbg.lateStopHits, claimedWhileStopping: ponderDbg.claimStopping },
       aggroWorkers: { jobs: ponderDbg.jobs, spawns: ponderDbg.aggroSpawns, respawnsPerMove: ponderDbg.jobs ? +(ponderDbg.aggroSpawns / ponderDbg.jobs).toFixed(2) : null, recycled: ponderDbg.aggroRecycled, killed: ponderDbg.aggroKilled, coldClaims: ponderDbg.claimCold, warmLineFirst: ponderDbg.claimWarmLine, recycle: !!CV.AGGRO_PONDER_RECYCLE } },
       verify: { checks: aggroDbg.verifyChecks, warnings: aggroDbg.verifyWarnings, last: aggroDbg.lastVerify },
+      options: { wanted: aggroOpt.values, key: aggroOpt.key === CV.AGGRO_OPTIONS_DEFAULT_KEY ? 'default' : 'custom', optionsSupported: aggroOptDbg.supported, inUse: aggroOptDbg.applied,   // 2.0.8
+        dev: aggroOptDbg.dev, rejected: aggroOptDbg.rejected.slice(), deep: aggroOptDbg.deepLast, deepSearches: aggroOptDbg.deepSearches, mainSearches: aggroOptDbg.mainSearches,
+        changes: aggroOptDbg.changes, sent: aggroOptDbg.sent, mainKeyCurrent: !!(aggroMain && aggroMain.optionsKey === aggroOpt.key) },
       aggroWorkerAlive: !!(aggroMain && !aggroMain.dead), aggroRestarts: aggroDbg.restarts, aggroFailure: aggroFailure ? aggroFailure.message : null,
       ponderPool: { cap: ponderCap, active: ponderActive.filter((w) => !w.dead).length, spares: ponderSpares.filter((w) => !w.dead).length, wanted: ponderWanted },
       module: { ...aggroModuleInfo, sendFailures: aggroDbg.moduleSendFailures }, ponderHashMb, ponderStepped: PONDER_STEPPED, workerStarts: aggroDbg.workerStarts, lastWorkerStart: aggroDbg.lastStart,
