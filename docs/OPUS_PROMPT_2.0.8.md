@@ -1,15 +1,17 @@
-# Task: ChessVision 2.0.8: AggroChess engine presets ("Bullet Tal" and "Classic 4 s") through a runtime option export
+> **Note (2.0.8).** This is the task as the owner gave it, written against 2.0.6. It was carried out on top of 2.0.7 (the threaded AggroChess) and shipped as **2.0.8**, with two additions the owner asked for: (1) the upstream `AGGRO_DEV` developer knobs (`x_*`, `swindle`) made reachable at run time behind an explicit switch (experimental, off by default), and (2) a look at multi-threading for the main AggroChess search (already in 2.0.7; measured with the presets here). See the 2.0.8 changelog in `docs/REFERENCE.md`.
 
-You are working on **ChessVision**, the Firefox (Manifest V2) extension in this repository (version 2.0.7). It runs two local WebAssembly engines, Stockfish 19 lite and AggroChess 4.6.1, plus a pool of ponder workers. Since 2.0.7, AggroChess comes in three builds: plain, SIMD, and the threaded `aggrochess-mt-simd.wasm`. The threaded build runs the main search, its Lazy SMP helpers and (with `CV.AGGRO_SHARED_PONDER`) the ponder instances on **one** shared memory.
+# Task: ChessVision 2.0.7: AggroChess engine presets ("Bullet Tal" and "Classic 4 s") through a runtime option export
+
+You are working on **ChessVision**, the Firefox (Manifest V2) extension in this repository (version 2.0.6). It runs two local WebAssembly engines, Stockfish 19 lite and AggroChess 4.6.1, plus a pool of ponder workers.
 
 **Goal.** AggroChess's long-think features ("deep mode": Tal's look, forcing-line priming, the mate prover, the rescue look, the fortress / endgame knowledge) never run in ChessVision with the default settings. Make them usable in fast games, and give the owner two one-click presets:
 
 - **Bullet Tal:** the long-think features from 1.3 s of hard limit and a stronger appetite for sacrifices, tuned for 1-minute games. The clock rules that keep us from losing on time stay exactly as they are.
 - **Classic (4 s):** AggroChess's own defaults (the features from 4 s), with a think time that actually reaches 4 s in slower games.
 
-The engine's built-in defaults do **not** change. The presets set five engine values at runtime through a new export, so 2.0.7 behaviour is the default and stays one click away.
+The engine's built-in defaults do **not** change. The presets set five engine values at runtime through a new export, so 2.0.6 behaviour is the default and stays one click away.
 
-Finish with version **2.0.8**.
+Finish with version **2.0.7**.
 
 How to work:
 - Read every function before you change it.
@@ -47,14 +49,7 @@ How to work:
 | `AFTER_SAC_BONUS` | search.rs ~711 | 60 | Sacrifice bonus once it has already sacrificed (-1 = unchanged) |
 | `RESCUE_TT_MB` | search.rs ~894 | 64 | Hash table (MB) the rescue look builds for **each** move it checks (up to 6 per move) |
 
-Where these values live differs by build:
-- **Plain and SIMD builds (separate workers, the 2.0.6 path):** each wasm instance (main worker, every ponder worker, every spare) has its own copy. A value set in one worker does not reach the others.
-- **Threaded build (2.0.7):** the five statics are plain statics, not `#[thread_local]` and not in `SearchCtx` (`src/mt.rs`). So they are **one** value for every slot on the shared memory: main, helpers and shared ponder instances. Setting them through any slot sets them for all.
-  - `DEEP` itself is per search there (`Ctx`, `c.deep`), so `get_option('deep')` must read the calling instance's context.
-  - A store while another slot is searching is an atomic write. That search sees the new value at its next read (harmless), but apply options between turns where you can.
-- **Memory plan:** `CV.aggroMtMemoryPlan` (`settings.js`) reserves `+ 80` MB for the main search and for each ponder instance. That looks like the rescue table (64) plus the Tal's-look table (16). Check this. Keep the plan sized for the largest allowed `rescue_tt_mb` (64), so switching preset can never need a larger shared memory than the one already granted (it never shrinks and cannot be re-planned while it runs).
-
-**2.0.7 helpers and deep mode:** the Lazy SMP helpers start only after AggroChess's forcing-line phase (`prime_forcing_lines`, deep mode only). With deep mode from 1.3 s, that phase runs on many more moves. Measure its effect with `aggroThreads` > 1 (§4 F).
+Each wasm instance (main worker, every ponder worker, every spare) has its own copy of these statics. A value set in one worker does not reach the others.
 
 **Upstream evidence for 1.3 s**
 - The AggroChess author ran test matches at 20 s + 0.2 s with the long-think features on from 1.3 s per move. Release notes v4.5.0 and v4.6.0 at https://github.com/PhelRin/AggroChess, tag v4.6.1.
@@ -66,8 +61,8 @@ Where these values live differs by build:
 - This was a desktop build. The wasm SIMD build is slower (about 873 k nodes/s in Node), so the features reach less depth per millisecond here. Measure (§4 F).
 
 **Engine signature**
-- `tests/engine-signature.test.js` searches with `thinkDepth(8, 3500)`, for the plain, SIMD **and** threaded builds.
-- Its hard limit of 3500 is below 4000, so with the defaults the signature is a non-deep search. **It must stay bit-identical for all three builds when no option is set.**
+- `tests/engine-signature.test.js` searches with `thinkDepth(8, 3500)`.
+- Its hard limit of 3500 is below 4000, so with the defaults the signature is a non-deep search. **It must stay bit-identical when no option is set.**
 - Do not lower the compiled-in defaults: that would turn deep mode on in the signature and change it.
 
 **`AGGRO_DEV` cannot be used**
@@ -77,15 +72,11 @@ Where these values live differs by build:
 
 ## 2. Read first
 
-- `README.md`, `chessvision-project-summary.md`, the 2.0.2-2.0.7 changelog in `docs/REFERENCE.md`, `docs/OPUS_PROMPT_2.0.7.md`, and `docs/OPUS_PROMPT_2.0.4.md` §2 (Rules). Those rules stay binding unless §3 overrides them.
-- `engine-src/aggrochess/README.md`, `src/lib.rs` (all of it), `src/mt.rs` (slots, `SearchCtx` / `Ctx`, what is thread-local), and in `src/search.rs` the statics above, `search_position_inner`, `prime_forcing_lines`, `sub_search`, `rescue_one` and the Tal's-look block after the main iteration loop.
-- `tools/build-aggrochess.sh` (including `--upstream-diff` and the threaded build), `engine-src/aggrochess/upstream.diff`, `engine/NOTICE.txt`.
-- `engine/aggro-worker.js` (`startInit`, `applyTt`, the message loop: `init`, `position`, `think`, `analyze`, `stop`, `clear`) and `engine/aggro-mt-worker.js` (all of it).
-- `background.js`:
-  - the 2.0.6 path: `spawnAggroWorker`, `aggroGet`, `ponderClaim`, `ponderTopUp`, `aggroRelease`, `aggroStopRelease`, the spare pool, `analyzeAggroNow`, `aggroHitTopUp`, `runIdleJob`, the `aggroDebug` message;
-  - the 2.0.7 threaded path: `aggroMtMain`, `aggroMtModule`, `aggroMtSlotRecord`, `aggroMtEnsureHelpers`, `aggroMtPonderSpawn`, `aggroMtRetire`, `aggroMtTeardown`, and how a fallback to the 2.0.6 path happens.
-- `settings.js` 2.0.7 parts: `aggroThreads`, `aggroHashMb`, `CV.aggroMtMemoryPlan`, `CV.aggroHashCap`, the `CV.AGGRO_MT*` constants.
-- `tests/_aggro-mt.js`, `tests/bench-aggro-mt.js`, `tests/bench-aggro-shared.js`.
+- `README.md`, `chessvision-project-summary.md`, the 2.0.2-2.0.6 changelog in `docs/REFERENCE.md`, and `docs/OPUS_PROMPT_2.0.4.md` §2 (Rules). Those rules stay binding unless §3 overrides them.
+- `engine-src/aggrochess/README.md`, `src/lib.rs` (all of it), and in `src/search.rs` the statics above, `search_position_inner`, `prime_forcing_lines`, `sub_search`, `rescue_one` and the Tal's-look block after the main iteration loop.
+- `tools/build-aggrochess.sh` (including `--upstream-diff`), `engine-src/aggrochess/upstream.diff`, `engine/NOTICE.txt`.
+- `engine/aggro-worker.js`: `startInit`, `applyTt`, the message loop (`init`, `position`, `think`, `analyze`, `stop`, `clear`).
+- `background.js`: `spawnAggroWorker`, `aggroGet`, `ponderClaim`, `ponderTopUp`, `aggroRelease`, `aggroStopRelease`, the spare pool, `analyzeAggroNow`, `aggroHitTopUp`, `runIdleJob`, the `aggroDebug` message.
 - `settings.js`: DEFAULTS / LIMITS, `sanitize`, `fixRanges`, `exportSettings` / `importSettings`, `CV.aggroBudget`.
 - `clock.js` (read only, see §3).
 - `overlay.js`: `slider`, `section`, the "AggroChess options" `<details>` block, how a setting change is saved and sent.
@@ -100,11 +91,10 @@ Where these values live differs by build:
 - Do **not** change any compiled-in default value of the engine.
 
 **Behaviour**
-- **Defaults = 2.0.7 behaviour.** With the new settings at their defaults, every search must be identical to 2.0.7. Proof:
-  - `tests/engine-signature.test.js` passes unchanged (all three builds);
-  - `node tests/bench-engines.js --diff <2.0.7 build> <2.0.8 build>` is identical for the plain and the SIMD build;
-  - the threaded build's checks in `tests/bench-aggro-mt.js` give the same answers as with the 2.0.7 binary.
-- **Do not change** `clock.js`'s divisors and floors, the ponder pipeline, the threaded engine's slot / helper / stop logic, the Stockfish path, the human-like delays, or `allowed-pages.txt`. The time safety of the clock rules is the reason the presets are safe.
+- **Defaults = 2.0.6 behaviour.** With the new settings at their defaults, every search must be identical to 2.0.6. Proof:
+  - `tests/engine-signature.test.js` passes unchanged;
+  - `node tests/bench-engines.js --diff <2.0.6 build> <2.0.7 build>` is identical for the plain and the SIMD build.
+- **Do not change** `clock.js`'s divisors and floors, the ponder pipeline, the Stockfish path, the human-like delays, or `allowed-pages.txt`. The time safety of the clock rules is the reason the presets are safe.
 - Expose exactly the five values in §1, nothing else.
 
 **Checks**
@@ -133,17 +123,17 @@ Where these values live differs by build:
    - Returns 1 when applied, 0 for an unknown name or a value that does not parse (then nothing changes).
 2. **`get_option(len: u32) -> i32`.**
    - Same names: returns the current value, or `i32::MIN` for an unknown name.
-   - Plus the read-only name `deep`: 1 when the last search of **this instance** ran in deep mode, else 0. In the threaded build that is the calling slot's `SearchCtx`, not another slot's.
+   - Plus the read-only name `deep`: 1 when the last search ran in deep mode (the `DEEP` static), else 0.
    - Tests and the debug info use it.
 3. **`reset_options()`.** Restores the five upstream defaults (4000, 4000, 20, 60, 64).
 4. Keep the existing exports and their behaviour unchanged.
 5. **Rebuild.**
-   - Rebuild all three binaries with `tools/build-aggrochess.sh`: plain, SIMD and threaded.
+   - Rebuild with `tools/build-aggrochess.sh`.
    - Regenerate `upstream.diff` with `--upstream-diff`. `lib.rs` is ChessVision's own file, so only the wrapper changes.
    - Update the sha256 values in `NOTICE.txt` and the description in `engine-src/aggrochess/README.md`.
-   - Add the three exports to the export list in `tests/engine-signature.test.js` (it already checks all three builds).
+   - Add the three exports to the export list in `tests/engine-signature.test.js`.
 
-### B. Workers: an `options` message (`engine/aggro-worker.js` and `engine/aggro-mt-worker.js`)
+### B. Worker: an `options` message (`engine/aggro-worker.js`)
 
 1. A new message `{ type: 'options', values: { deep_min_ms, tal_look_min_ms, pressure_start, after_sac_bonus, rescue_tt_mb } }`:
    - applies each value with `set_option`;
@@ -153,19 +143,14 @@ Where these values live differs by build:
 4. **Builds without `set_option`** (the asm/old fallbacks):
    - ignore the options and answer `optionsSupported: false`;
    - never fail the worker for it.
-5. **Threaded worker:** the values are shared by every slot (§1), so the background sends them to one slot only, preferably slot 0 while it is idle. They must be applied before the first search of the engine, including after the engine has been rebuilt from a fallback or a teardown.
 
 ### C. Background: every AggroChess worker gets the same options (`background.js`)
 
 1. Keep the current option values, derived from the settings (§4 D) by a pure function `CV.aggroEngineOptions(cfg)` in `settings.js`.
-2. **2.0.6 path (separate workers):** send them to
+2. Send them to:
    - every AggroChess worker in its `init` (main, ponder, spares);
    - every live worker when they change. The pool keeps workers alive between jobs, so a recycled worker must not keep old values. Spares made with other values are refreshed or replaced.
-3. **Threaded path (2.0.7):** send them once to the engine (slot 0, §4 B.5) at start and when they change.
-   - Keep one `optionsKey` on the engine record, not per slot.
-   - A change while shared ponder instances are searching may be applied at once (atomic stores, §1). Record in the debug info that it happened mid-search.
-4. A search must never start on a worker or engine whose `optionsKey` differs from the current one. Check it where a worker or slot is claimed (main, `ponderClaim`, spares, `aggroMtPonderSpawn`).
-5. The threaded memory plan stays sized for `rescue_tt_mb` 64 (§1), so a preset change never needs a new shared memory.
+3. A search must never start on a worker whose options differ from the current ones. Add a per-handle `optionsKey` and check it where a worker is claimed (main, `ponderClaim`, spares).
 4. Add to `aggroDebug` and "Copy debug info":
    - the options in use;
    - `optionsSupported`;
@@ -173,7 +158,7 @@ Where these values live differs by build:
 
 ### D. Settings and the presets (`settings.js`)
 
-1. **New settings**, defaults = upstream values (= 2.0.7 behaviour):
+1. **New settings**, defaults = upstream values (= 2.0.6 behaviour):
    - `aggroDeepMinMs` 4000, LIMITS [500, 10000, 100];
    - `aggroLookMinMs` 4000, LIMITS [500, 10000, 100];
    - `aggroPressureStart` 20, LIMITS [1, 60, 1];
@@ -200,7 +185,7 @@ Where these values live differs by build:
 3. **Pure helpers, each with tests:**
    - `CV.applyAggroPreset(cfg, name)` returns a new cfg with only those keys changed;
    - `CV.aggroPresetOf(cfg)` returns `'bullet'`, `'classic'` or `'custom'`. It is derived from the values, never stored, so moving any slider shows "Custom".
-4. A preset changes **only** the keys listed above. Humanize, delays, ponder settings, `aggroThreads`, `aggroHashMb`, the engine choice and Stockfish settings stay as the user set them.
+4. A preset changes **only** the keys listed above. Humanize, delays, ponder settings, the engine choice and Stockfish settings stay as the user set them.
 
 ### E. Panel (`overlay.js`)
 
@@ -215,10 +200,9 @@ Where these values live differs by build:
 ### F. Measure and verify
 
 1. **Identity at defaults.**
-   - `tests/engine-signature.test.js` passes unchanged for all three builds.
-   - `bench-engines.js --diff` against the 2.0.7 binaries is identical: every answer and every `js_now` / `js_random` count, plain and SIMD.
-   - Add a test that calling `reset_options()` or setting the five defaults also keeps the depth-8 signature, including the threaded build.
-   - **Threaded build:** a test that an option set through slot 0 is read back by `get_option` on another slot (`tests/_aggro-mt.js`). Also a test that `deep` is per slot: a deep search on slot 0 and a short search on a ponder slot give 1 and 0.
+   - `tests/engine-signature.test.js` passes unchanged.
+   - `bench-engines.js --diff` against the 2.0.6 binaries is identical: every answer and every `js_now` / `js_random` count, plain and SIMD.
+   - Add a test that calling `reset_options()` or setting the five defaults also keeps the depth-8 signature.
 2. **Deep switch test (new, in `engine-signature.test.js` or a new `aggro-options.test.js`).**
    - Defaults: `think_clock(500, 1500)` gives `get_option('deep') === 0`.
    - After `set_option('deep_min_ms 1300')`: the same call gives 1.
@@ -233,10 +217,6 @@ Where these values live differs by build:
      - the share of moves in deep mode;
      - the peak `memory.buffer.byteLength`.
    - Also run the classic preset at 10+0 and without a clock (`think(4000)`).
-   - **Threaded build, `aggroThreads` 1 and 4** (Node or Chromium, as `bench-aggro-mt.js` does), bullet preset against the defaults. Report:
-     - the time until the helpers start (the forcing-line phase now runs on deep moves before them);
-     - nodes per second and depth at 1 s / 3 s hard;
-     - the same overrun gate.
 4. **Does it find more?**
    - Copy `tests/famous.epd` and the puzzle positions from AggroChess tag v4.6.1 (`tests/` in https://github.com/PhelRin/AggroChess, GPL-3.0; record the source in `NOTICE.txt` or a fixture README).
    - Run `think_clock(1000, 3000)`, a typical bullet budget, at defaults and with the bullet preset. Report solved counts, the share of moves flagged `sacrifice`, and the depth reached.
@@ -246,10 +226,10 @@ Where these values live differs by build:
 
 ## 5. Finish
 
-- Version 2.0.8 in `manifest.json` and wherever the version is shown.
+- Version 2.0.7 in `manifest.json` and wherever the version is shown.
 - A changelog entry in `docs/REFERENCE.md` with the measured numbers from §4 F.
-- The settings reference rows for the five new settings and the two buttons.
-- A short README paragraph in the AggroChess section: what deep mode is, why it never ran before 2.0.8, what the two presets set.
+- The settings reference rows for the six new settings and the two buttons.
+- A short README paragraph in the AggroChess section: what deep mode is, why it never ran before 2.0.7, what the two presets set.
 - In your final report:
   - every gate in §4 F with its number;
   - anything reverted and why;

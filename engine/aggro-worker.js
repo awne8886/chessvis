@@ -62,6 +62,32 @@ const WARM_DEPTH = 1, WARM_DEPTH_MS = 1000;
 
 let started = false;
 
+// 2.0.8: run-time engine options (engine-src/aggrochess/src/lib.rs set_option / get_option / reset_options).
+// values = { deep_min_ms, tal_look_min_ms, pressure_start, after_sac_bonus, rescue_tt_mb, dev: [[name, value], ...] } or
+// null (= the compiled-in defaults). Every call starts from reset_options(), so a worker that applied other values before
+// ends in exactly the state of a fresh one. Applied only between searches (the message queue runs one request at a time).
+// Builds without set_option (older ones): nothing is applied, optionsSupported false; the worker keeps working.
+const OPTION_NAMES = ['deep_min_ms', 'tal_look_min_ms', 'pressure_start', 'after_sac_bonus', 'rescue_tt_mb'];
+let initOptions = null, optionsResult = null;
+function applyOptions(values) {
+  if (!ex || typeof ex.set_option !== 'function' || typeof ex.reset_options !== 'function') return { optionsSupported: false };
+  const set = (name, v) => ex.set_option(write(name + ' ' + v)) === 1;
+  const get = (name) => ex.get_option(write(name));
+  ex.reset_options();
+  const v = values || {};
+  const rejected = [];
+  for (const n of OPTION_NAMES) if (v[n] !== undefined && v[n] !== null && !set(n, v[n])) rejected.push(n);
+  const dev = {};
+  if (Array.isArray(v.dev) && v.dev.length) {
+    set('aggro_dev', 1);
+    for (const [n, x] of v.dev) { if (set(n, x)) dev[n] = get(n); else rejected.push(n); }
+  }
+  const applied = {};
+  for (const n of OPTION_NAMES) applied[n] = get(n);
+  return { optionsSupported: true, applied, dev, rejected };
+}
+const deepOf = () => (ex && typeof ex.get_option === 'function' ? ex.get_option(write('deep')) : undefined);
+
 // One fresh instance: from the shared module when there is one, else by loading the file. { instance, how }
 async function makeInstance(module) {
     if (module) {
@@ -88,15 +114,17 @@ async function makeInstance(module) {
     return { instance: result.instance, how: 'fetch', module: result.module };
 }
 
-async function startInit(module, file, ttMb, useJspi) {
+async function startInit(module, file, ttMb, useJspi, options) {
     if (started) return;
     started = true;
+    initOptions = options || null;
     if (useJspi === false) jspi = false;                           // tests / measurements: the 2.0.0 way
     makeImports();
     if (file && !file.includes('..') && /^(?:[\w.-]+\/)?[\w.-]+\.wasm$/.test(file)) WASM_URL = new URL(file.replace(/^.*\//, ''), self.location.href);
     TT_MB = Number(ttMb) > 0 ? Number(ttMb) : 0;
     let made = await makeInstance(module);
     bindExports(made.instance);
+    if (initOptions) optionsResult = applyOptions(initOptions);   // 2.0.8: before the warm-up and the first search
     let warmMs = null;
     try { warmMs = await warmUp(); }
     catch (e) {
@@ -104,10 +132,12 @@ async function startInit(module, file, ttMb, useJspi) {
         made = await makeInstance(module);
         bindExports(made.instance);
         try { applyTt(); } catch (e2) { /* ignore */ }
+        try { if (initOptions) optionsResult = applyOptions(initOptions); } catch (e2) { optionsResult = { optionsSupported: false, error: String(e2) }; }
     }
     // interruptible: a stop ends a running search (needs JSPI and an engine that imports js_poll, 2.0.2)
     const polls = !!(made.module && WebAssembly.Module.imports(made.module).find((i) => i.name === 'js_poll'));
-    postMessage({ type: 'ready', how: made.how, warmMs, steps: typeof ex.think_depth === 'function', interruptible: jspi && polls });
+    postMessage({ type: 'ready', how: made.how, warmMs, steps: typeof ex.think_depth === 'function', interruptible: jspi && polls,
+        optionsSupported: typeof ex.set_option === 'function', options: optionsResult });
 }
 
 // Throws if the engine traps.
@@ -164,7 +194,7 @@ onmessage = (e) => {
         return;
     }
     if (m && m.type === 'init') {
-        startInit(m.module || null, m.file, m.ttMb, m.jspi).catch((err) => postMessage({ type: 'error', message: 'Failed to load engine: ' + err }));
+        startInit(m.module || null, m.file, m.ttMb, m.jspi, m.options).catch((err) => postMessage({ type: 'error', message: 'Failed to load engine: ' + err }));
         return;
     }
     queue = queue.then(() => handle(m)).catch((err) => postMessage({ type: 'error', id: m && m.id, message: String(err) }));
@@ -215,13 +245,17 @@ async function handle(m) {
     } else if (m.type === 'clear') {
         ex.clear_hash();
         postMessage({ type: 'cleared', id: m.id });
+    } else if (m.type === 'options') {
+        // 2.0.8: queued like every request, so it never lands inside a search
+        postMessage({ type: 'options', id: m.id, ...applyOptions(m.values) });
     } else if (m.type === 'think') {
         ex.set_position(write(posText(m)));
         startSearch(m.id);
         const out = read(await (m.depth && call.think_depth ? call.think_depth(m.depth, m.ms) : m.soft ? call.think_clock(m.soft, m.hard) : call.think(m.ms))).split(' ');
         const stopped = stopFlag;                                  // 2.0.2: the search was ended by a stop (its move is the last completed depth's)
+        const deep = out[2] === 'book' ? 0 : deepOf();             // 2.0.8: 1 when this search ran in deep mode (undefined: older build)
         if (out[0] === 'none') {
-            postMessage({ type: 'bestmove', id: m.id, uci: null, stopped });
+            postMessage({ type: 'bestmove', id: m.id, uci: null, stopped, deep });
         } else {
             postMessage({
                 type: 'bestmove',
@@ -233,6 +267,7 @@ async function handle(m) {
                 sacrifice: out[4] === '1',
                 swindle: out[5] === '1',
                 stopped,
+                deep,
             });
         }
     }

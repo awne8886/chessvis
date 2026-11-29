@@ -75,6 +75,7 @@ const nodesOf = (info) => +((/ nodes (\d+)/.exec(info || '') || [0, 0])[1]);
 function signature(file, depth, opts) {
   const e = aggro(file, { clock: 'real', ...(opts || {}) });
   if (typeof e.ex.last_info !== 'function') throw new Error(file + ': no last_info export (an engine build from before 2.0.2?)');
+  if (opts && opts.before) opts.before(e);           // 2.0.8: e.g. engine options set before the signature
   e.ex.set_tt_mb(32);
   e.pos(BENCH_FENS[0] + '|');
   e.think(30);

@@ -57,7 +57,7 @@ test('the exports the worker and the benchmarks use are there', () => {
     const names = WebAssembly.Module.exports(new WebAssembly.Module(fs.readFileSync(path.join(ROOT, file)))).map((e) => e.name);
     for (const n of [...(file === MT ? [] : ['memory']), 'io_ptr', 'io_size', 'set_position', 'think', 'think_clock', 'think_depth', 'analyze', 'legal_moves', 'fen',
       'game_status', 'in_check', 'side_to_move', 'ponder_move', 'move_see', 'is_book_move', 'clear_hash', 'set_tt_mb', 'last_info',
-      'analyze_floor', 'think_floor']) {
+      'analyze_floor', 'think_floor', 'set_option', 'get_option', 'reset_options', 'list_options']) {     // 2.0.8: the run-time options
       assert.ok(names.includes(n), file + ' exports ' + n);
     }
   }

@@ -17,8 +17,13 @@ engine/aggrochess-simd.wasm - the same engine built with simd128 (chosen when We
                               version_132, Apache-2.0, a build tool only). The build is byte-reproducible.
                               Dependencies (crates.io, compiled in): cozy-chess 0.3.4 and cozy-chess-types 0.2.2 (MIT),
                               polyglot-book-rs 0.1.0 (MIT OR Apache-2.0).
-                              engine/aggrochess.wasm      sha256 7207bed530c6aac1dc2d6b591fe9c899f9978e1f81fc977598a981c073df967a
-                              engine/aggrochess-simd.wasm sha256 bf5d7821d6f02576d99229f847e434b33dd5025264c1410235bd75aec2b9053d
+                              2.0.8: src/lib.rs adds the run-time option exports (set_option, get_option, reset_options,
+                              list_options; ChessVision's own code, GPL-3.0); the search code and every compiled-in default
+                              are unchanged (tests/bench-engines.js --diff against 2.0.7: identical).
+                              engine/aggrochess.wasm      sha256 cb2996e3212b3e6bf478ddfac1d10682a25f61f6edb32343266fe648442ddd80
+                              engine/aggrochess-simd.wasm sha256 79efdc42d4d554d544b11cc764e2ac93d021b3eb4922698a03fe6b495220db0e
+                              (2.0.7: 7207bed530c6aac1dc2d6b591fe9c899f9978e1f81fc977598a981c073df967a,
+                                      bf5d7821d6f02576d99229f847e434b33dd5025264c1410235bd75aec2b9053d)
 engine/aggrochess-mt-simd.wasm - 2.0.7: the same engine (AggroChess 4.6.1 + the same wrapper and changes, GPL-3.0) built for
                               threads: several instances on one shared WebAssembly.Memory (Lazy SMP helpers, ponder instances
                               on the main search's hash table). Source: the same engine-src/aggrochess/, plus src/mt.rs (written
@@ -31,7 +36,11 @@ engine/aggrochess-mt-simd.wasm - 2.0.7: the same engine (AggroChess 4.6.1 + the 
                               --export=__tls_align --export=__stack_pointer --export=__tls_base; then wasm-opt -O3 --enable-threads
                               --enable-simd + the feature set above, binaryen version_132). Byte-reproducible (two clean builds).
                               The Rust standard library (MIT OR Apache-2.0) is compiled in, as in the other builds.
-                              engine/aggrochess-mt-simd.wasm sha256 1c0878e6e2f2c39c8cc87e4cf0e4501b9381f801a5a3ce27e04b5b59a3a28187
+                              engine/aggrochess-mt-simd.wasm sha256 2b9afca450641d9ddbef35d810707f6aab16806c86304f5bf12819daa08fe094
+                              (2.0.7: 1c0878e6e2f2c39c8cc87e4cf0e4501b9381f801a5a3ce27e04b5b59a3a28187; 2.0.8: the same lib.rs exports)
+
+Test positions (not shipped; tests/fixtures/aggrochess-4.6.1/): famous.epd, puzzles.epd and puzzles_extra.epd from
+AggroChess v4.6.1 (tag v4.6.1, tests/), GPL-3.0, (c) Rinarto Gibson, copied unchanged for tests/bench-solve.js (2.0.8).
 
 Stockfish.js 19, WebAssembly lite single-thread build (added in 1.6.0)
 engine/stockfish-19-lite-single.js    - loader/worker, Stockfish.js 19 (c) 2026 Chess.com, LLC, GPL-3.0

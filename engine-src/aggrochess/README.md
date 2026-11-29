@@ -1,6 +1,6 @@
 # AggroChess 4.6.1 for the web (ChessVision build source)
 
-The source of `engine/aggrochess.wasm`, `engine/aggrochess-simd.wasm` and (2.0.7) `engine/aggrochess-mt-simd.wasm`. It is **not** loaded at runtime; it is here so
+The source of `engine/aggrochess.wasm`, `engine/aggrochess-simd.wasm` and (2.0.7) `engine/aggrochess-mt-simd.wasm` (2.0.8: plus the run-time options, below). It is **not** loaded at runtime; it is here so
 the shipped binaries can be rebuilt and changed reproducibly (`tools/build-aggrochess.sh`).
 
 AggroChess is by Rinarto Gibson, GPL-3.0 (`LICENSE`): <https://github.com/PhelRin/AggroChess>.
@@ -21,7 +21,40 @@ AggroChess is by Rinarto Gibson, GPL-3.0 (`LICENSE`): <https://github.com/PhelRi
   book come from JavaScript (`env.js_now`, `env.js_random`, `src/web_clock.rs`);
 * **ChessVision patch** (since 1.7.9, `engine/aggrochess-4.6.1-chessvision.patch` until 2.0.0): the clock and the stop
   flag are polled every 256 nodes instead of 1024; the exports `think_depth` and `set_tt_mb`;
-* **2.0.2**: the bench export `last_info`; the speed changes described in `docs/REFERENCE.md` (2.0.2 changelog).
+* **2.0.2**: the bench export `last_info`; the speed changes described in `docs/REFERENCE.md` (2.0.2 changelog);
+* **2.0.8**: the run-time option exports (`lib.rs` only, below).
+
+## Run-time options (2.0.8)
+
+`src/lib.rs` (ChessVision's own file; appended at its end, so no other line and no panic location moved) exports:
+
+| Export | Input (I/O buffer) | Answer |
+| --- | --- | --- |
+| `set_option(len)` | `"<name> <value>"` | 1 applied, 0 unknown name / closed developer knob / value that does not parse (nothing changes) |
+| `get_option(len)` | `"<name>"` | the value, `i32::MIN` for an unknown name; also `deep` (1: this instance's last search ran in deep mode) and `aggro_dev` |
+| `reset_options()` | - | every value back to the compiled-in default; the developer knobs closed |
+| `list_options()` | - | `"name=value ..."`: the five options and every developer knob that differs from its default |
+
+The five options (name, static in `search.rs`, clamp, compiled-in default): `deep_min_ms` (`DEEP_MIN_MS`, 0-60000,
+4000), `tal_look_min_ms` (`TAL_LOOK_MIN_MS`, 0-60000, 4000), `pressure_start` (`PRESSURE_START`, 1-200, 20),
+`after_sac_bonus` (`AFTER_SAC_BONUS`, -1-1000, 60), `rescue_tt_mb` (`RESCUE_TT_MB`, 1-256, 64). **No compiled-in
+default changed**: with no option set every build answers exactly like 2.0.7 (`node tests/bench-engines.js --diff`, all
+145 steps at clock steps 0.1 / 0.037 / 0.013 ms, plain, SIMD and threaded) and gives the depth-8 signature, also with the
+defaults set explicitly and after `reset_options()` (`tests/aggro-options.test.js`).
+
+**Developer knobs (upstream's `AGGRO_DEV`).** Upstream answers its hidden `setoption` names (`x_sacbonus`, `x_aftersac`,
+`x_deepms`, `x_lookmin`, `x_pstart`, `x_tallook`, `x_prime`, `x_mateprobe`, `x_fortress`, ... all 71 of them, and `swindle`)
+only when the environment variable `AGGRO_DEV` is set (`uci.rs`). The web crate compiles neither `uci.rs` nor has an
+environment (`std::env` is empty on `wasm32-unknown-unknown`), so `set_option("aggro_dev 1")` takes the variable's place:
+afterwards the same names, with upstream's meanings and clamps, go through `set_option`. One difference: `x_looktt` is
+capped at 64 MB (upstream 1024), so a look table stays inside the threaded build's memory plan (80 MiB of look / rescue
+tables per searching instance). Booleans take `true` / `false` / `1` / `0` / `on` / `off` (upstream: anything but
+`true` is false). Experimental: off unless the owner types knobs into the panel.
+
+**Threaded build.** Every instance shares one memory, so most values are shared: only the owner (the main instance) stores
+a shared value; another instance answers 1 and leaves it (it reads the owner's value back). The four values in the
+per-search context (`x_sacbonus`, `x_contempt`, `x_aggression`, `swindle`) are per instance; a Lazy SMP helper uses the
+context of the search it works for. The start values are taken once, before the first change (a `OnceLock`).
 
 ## How the wrapper was reconstructed, and how it was checked
 
