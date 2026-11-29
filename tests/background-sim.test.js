@@ -529,6 +529,9 @@ test('B2: the last tab disconnects -> the job is cancelled and the spares are re
 test('F1 (2.0.6): lean = no asm.js only; without any threaded build the start fails once per build and the single-thread engine plays', async () => {
   const lean = fs.readFileSync(path.join(__dirname, '..', 'tools', 'package.sh'), 'utf8');
   assert.ok(/^LEAN_SKIP=\(engine\/stockfish-19-asm\.js\)$/m.test(lean), 'lean leaves out only the asm.js fallback');
+  // 2.0.7: the threaded AggroChess files are named by background.js, so the zip check of both packages requires them
+  const bgText = fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8');
+  assert.ok(/^const AGGRO_MT_WORKER = 'engine\/aggro-mt-worker\.js';$/m.test(bgText) && /^const AGGRO_MT_WASM = 'engine\/aggrochess-mt-simd\.wasm';$/m.test(bgText), 'zip check names the threaded AggroChess files');
   const bg = makeBackground({ stepMs: 2, sab: true, cores: 4, missing: ['engine/stockfish-19-lite.js', 'engine/stockfish-19-lite-rsimd.js', 'engine/stockfish-19-asm.js'] });
   assert.strictEqual(bg.get('sfSab.ok'), true, 'the SharedArrayBuffer test passes, so the threaded build is tried');
   const r = await analyzeSf(bg, [], { sfSearchMode: 'depth', sfThreads: 2 });
@@ -839,6 +842,33 @@ test('2.0.7: a ponder instance whose search ignores its stop word: after CV.AGGR
   await sleep(250);
   assert.ok(/did not stop/.test(bg.get('aggroMtDbg.failed')), bg.get('aggroMtDbg.failed'));
   assert.ok(mt.every((w) => w.terminated === 1), 'then the whole engine, at once');
+});
+
+
+test('2.0.7: a ponder slot stopped while it still starts is freed once ready and reused (no new instance); a ponder slot that fails to start shuts the engine down', async () => {
+  const bg = makeBackground({ stepMs: 2, sab: true, wasm: { relaxed: false }, mt: true, cores: 8, aggroStartMs: 60 });
+  const idle = (moves) => bg.send({ type: 'aggroIdle', startFen: START, moves, ponder: true, showEval: false, ponderMs: 600, ponderWorkers: 2, ponderHashMb: 32, myColor: 'w', ponderUntilMove: false, aggroThreads: 1 });
+  await bg.send({ type: 'analyze', engine: 'aggro', fen: START, startFen: START, moves: [], ms: 40, ponder: true, aggroThreads: 1 });
+  const before = bg.workers.length;
+  await idle(['e2e4']);
+  await bg.send({ type: 'aggroInvalidate' });          // the job and its spares are released while their slots still start
+  await sleep(150);
+  assert.ok(bg.get('aggroMt.ponderFree.length') >= 1, 'freed after ready: ' + bg.get('aggroMt.ponderFree.length'));
+  const made = bg.workers.length - before;
+  await idle(['e2e4']);
+  await sleep(50);
+  assert.strictEqual(bg.workers.length - before, made, 'the next job reuses the stopped slots');
+  assert.ok(bg.get('aggroMtDbg.reused') >= 1);
+  assert.ok(bg.workers.filter((w) => w.kind === 'aggromt').every((w) => !w.terminated));
+
+  const bg2 = makeBackground({ stepMs: 2, sab: true, wasm: { relaxed: false }, mt: true, cores: 8, mtFail: { start: 'ponder' } });
+  await bg2.send({ type: 'analyze', engine: 'aggro', fen: START, startFen: START, moves: [], ms: 40, ponder: true, aggroThreads: 1 });
+  await bg2.send({ type: 'aggroIdle', startFen: START, moves: ['e2e4'], ponder: true, showEval: false, ponderMs: 600, ponderWorkers: 2, ponderHashMb: 32, myColor: 'w', ponderUntilMove: false, aggroThreads: 1 });
+  await sleep(100);
+  assert.ok(/did not start/.test(bg2.get('aggroMtDbg.failed')), bg2.get('aggroMtDbg.failed'));
+  assert.ok(bg2.workers.filter((w) => w.kind === 'aggromt').every((w) => w.terminated === 1));
+  const r = await bg2.send({ type: 'analyze', engine: 'aggro', fen: START, startFen: START, moves: ['e2e4', 'e7e5'], ms: 40, ponder: true, aggroThreads: 1 });
+  assert.ok(r.uci && !r.error, 'the 2.0.6 worker plays on');
 });
 
 run();

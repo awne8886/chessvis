@@ -938,7 +938,11 @@ function aggroMtPonderSpawn() {
   const rec = eng.ponderFree.shift();
   if (rec) { aggroMtDbg.reused++; return spawnAggroWorker('ponder', 0, { eng, role: 'ponder', slot: rec.k, reuse: rec }); }
   for (let k = CV.AGGRO_MT_PONDER_SLOT0; k < CV.AGGRO_MT_PONDER_SLOT0 + CV.LIMITS.aggroPonderWorkers[1]; k++) {
-    if (!eng.slots.has(k)) return spawnAggroWorker('ponder', 0, { eng, role: 'ponder', slot: k });
+    if (eng.slots.has(k)) continue;
+    const h = spawnAggroWorker('ponder', 0, { eng, role: 'ponder', slot: k });
+    // an instance that failed while starting may hold a lock in the shared memory: the whole engine goes
+    h.ready.catch((e) => aggroMtFatal(eng, 'ponder slot ' + k + ' did not start: ' + ((e && e.message) || e)));
+    return h;
   }
   return spawnAggroWorker('ponder', ponderHashMb);
 }
@@ -956,8 +960,9 @@ function aggroMtRetire(h, why) {
   h.failAll('worker was terminated');
   aggroMtDbg.retired++;
   if (!rec || rec.handle !== h) return;
+  // still starting: the handle keeps the slot until its 'ready' (routed to it), then the slot is free
+  if (!h.isReady) { h.ready.then(() => { if (!eng.dead && rec.handle === h) { rec.handle = null; rec.gen = h.gen; rec.seq = h.seq; aggroMtFreeSlot(eng, rec); } }, () => {}); return; }
   rec.handle = null; rec.gen = h.gen; rec.seq = h.seq;
-  if (!h.isReady) { rec.startingRetired = true; h.ready.then(() => { if (!eng.dead && !rec.handle) aggroMtFreeSlot(eng, rec); }, () => {}); return; }
   if (!ids.length) { aggroMtFreeSlot(eng, rec); return; }
   for (const id of ids) rec.draining.add(id);
   rec.retiredAt = Date.now();

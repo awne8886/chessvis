@@ -9,8 +9,9 @@
 # the repository, so the default package keeps the 2.0.2 fallback rules. 2.0.6: --lean KEEPS both threaded builds
 # (engine/stockfish-19-lite.js/.wasm and engine/stockfish-19-lite-rsimd.js/.wasm): release Firefox has no SharedArrayBuffer
 # in extension pages, but Firefox Nightly with dom.postMessage.sharedArrayBuffer.bypassCOOP_COEP.insecure.enabled runs them
-# (owner-verified on Android with 2.0.5). The script list comes from the manifest, so ponderstats.js (2.0.6, the temporary
-# ponder-stats recorder) is packaged while the manifest lists it.
+# (owner-verified on Android with 2.0.5). 2.0.7: --lean also keeps the threaded AggroChess (engine/aggrochess-mt-simd.wasm,
+# engine/aggro-mt-worker.js) for the same reason. The script list comes from the manifest, so ponderstats.js (2.0.6, the
+# temporary ponder-stats recorder) is packaged while the manifest lists it.
 #
 # allowed-pages.txt is put in the zip by its path; this script never reads or prints it. After zipping, the zip is
 # unpacked into a temporary directory and checked: every path the manifest lists, the popup's scripts and every engine

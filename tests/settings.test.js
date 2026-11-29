@@ -114,4 +114,64 @@ test('2.0.6: the ponder-stats keys (temporary) are not settings', () => {
 });
 // PONDER_STATS (temporary) end
 
+
+test('2.0.7: aggroThreads 1-7 (capped at cores - 1, 1 without SharedArrayBuffer), aggroHashMb 16-256 default 32, export / import', () => {
+  assert.deepStrictEqual([CV.DEFAULTS.aggroThreads, CV.DEFAULTS.aggroHashMb], [1, 32], '2.0.6 behaviour by default');
+  assert.deepStrictEqual(CV.LIMITS.aggroThreads, [1, 7, 1]);
+  assert.deepStrictEqual(CV.LIMITS.aggroHashMb, [16, 256, 16]);
+  assert.deepStrictEqual(CV.sanitize({ aggroThreads: 9, aggroHashMb: 70 }), { aggroThreads: 7, aggroHashMb: 64 });
+  assert.deepStrictEqual(CV.sanitize({ aggroThreads: 0, aggroHashMb: 1000 }), { aggroThreads: 1, aggroHashMb: 256 });
+  const r = CV.importSettings(CV.exportSettings({ ...CV.DEFAULTS, aggroThreads: 4, aggroHashMb: 128 }));
+  assert.ok(r.ok && r.values.aggroThreads === 4 && r.values.aggroHashMb === 128);
+  assert.strictEqual(CV.aggroThreadCount(4, 8, true), 4);
+  assert.strictEqual(CV.aggroThreadCount(7, 8, true), 7);
+  assert.strictEqual(CV.aggroThreadCount(7, 4, true), 3, 'cores - 1');
+  assert.strictEqual(CV.aggroThreadCount(4, 8, false), 1, 'no SharedArrayBuffer');
+  assert.strictEqual(CV.aggroThreadCount(4, undefined, true), 1, 'unknown CPU count');
+  assert.strictEqual(CV.aggroThreadCount('x', 8, true), 1);
+});
+
+test('2.0.7: when the threaded AggroChess is wanted; CV.AGGRO_MT = false never', () => {
+  const base = { mtOn: true, sabOk: true, failed: false, threads: 1, sharedPonder: true, ponder: true };
+  assert.strictEqual(CV.aggroMtWanted(base), true, 'shared-hash pondering alone');
+  assert.strictEqual(CV.aggroMtWanted({ ...base, ponder: false }), false, 'threads 1 and no pondering');
+  assert.strictEqual(CV.aggroMtWanted({ ...base, ponder: false, threads: 2 }), true, 'threads');
+  assert.strictEqual(CV.aggroMtWanted({ ...base, sharedPonder: false }), false);
+  assert.strictEqual(CV.aggroMtWanted({ ...base, threads: 4, sabOk: false }), false, 'no SharedArrayBuffer');
+  assert.strictEqual(CV.aggroMtWanted({ ...base, threads: 4, failed: true }), false, 'failed once: never again');
+  assert.strictEqual(CV.aggroMtWanted({ ...base, threads: 4, mtOn: false }), false, 'CV.AGGRO_MT = false');
+  assert.deepStrictEqual([CV.AGGRO_MT, CV.AGGRO_SLOT_STACK_MB, CV.AGGRO_MT_HELPER_SLOT0, CV.AGGRO_MT_PONDER_SLOT0], [true, 16, 1, 7]);
+});
+
+test('2.0.7: the memory import of a wasm binary (shared, initial, maximum) is read from its import section', () => {
+  const fs = require('fs'), path = require('path');
+  const mt = CV.wasmMemoryImport(fs.readFileSync(path.join(__dirname, '..', 'engine', 'aggrochess-mt-simd.wasm')));
+  assert.deepStrictEqual(mt, { initial: 330, maximum: 32768, shared: true });
+  assert.strictEqual(CV.wasmMemoryImport(fs.readFileSync(path.join(__dirname, '..', 'engine', 'aggrochess-simd.wasm'))), null, 'the 2.0.6 build exports its memory');
+  // a hand-made module: imports a function first, then (memory 2 10 shared)
+  const mod = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 2, 0x11, 2, 1, 0x65, 1, 0x66, 0, 0, 1, 0x65, 3, 0x6d, 0x65, 0x6d, 2, 3, 2, 10]);
+  assert.deepStrictEqual(CV.wasmMemoryImport(mod), { initial: 2, maximum: 10, shared: true });
+  assert.ok(new WebAssembly.Module(mod), 'a valid module');
+  assert.strictEqual(CV.wasmMemoryImport(new Uint8Array([1, 2, 3])), null);
+  assert.strictEqual(CV.wasmMemoryImport(new ArrayBuffer(8)), null);
+});
+
+test('2.0.7: the shared-memory plan picks the largest maximum that fits; the hash is capped by it', () => {
+  const small = CV.aggroMtMemoryPlan({ hashMb: 32, helpers: 3, ponders: 0 });
+  assert.strictEqual(small.needMb, 40 + 32 + 80 + 3 * 19);
+  assert.deepStrictEqual(small.candidatesMb, [2048, 1024, 512]);
+  assert.strictEqual(small.maxMb, 2048);
+  const big = CV.aggroMtMemoryPlan({ hashMb: 256, helpers: 6, ponders: 7 });
+  assert.strictEqual(big.needMb, 40 + 256 + 80 + 6 * 19 + 7 * 99);
+  assert.deepStrictEqual(big.candidatesMb, [2048], 'only 2 GiB fits 6 helpers and 7 ponder instances with 256 MB');
+  assert.strictEqual(CV.aggroMtMemoryPlan({ hashMb: 256, helpers: 6, ponders: 7, moduleMaxMb: 1024 }).maxMb, null, 'capped by the module');
+  assert.deepStrictEqual(CV.aggroMtMemoryPlan({ hashMb: 32, helpers: 0, ponders: 0, candidatesMb: [100, 300] }).candidatesMb, [300]);
+  assert.strictEqual(CV.aggroHashCap(2048, { helpers: 6, ponders: 7 }), 256);
+  // everything else of 6 helpers + 7 ponder instances takes 927 MiB: 1 GiB leaves 97, i.e. 96 MB
+  assert.strictEqual(CV.aggroHashCap(1024, { helpers: 6, ponders: 7 }), 96);
+  assert.strictEqual(CV.aggroHashCap(512, { helpers: 3, ponders: 0 }), 256, 'at most the limit');
+  assert.strictEqual(CV.aggroHashCap(400, { helpers: 3, ponders: 0 }), 208, '400 - 177 = 223: the multiple of 16 below');
+  assert.strictEqual(CV.aggroHashCap(150, { helpers: 3, ponders: 0 }), 16, 'nothing left: the smallest');
+});
+
 run();

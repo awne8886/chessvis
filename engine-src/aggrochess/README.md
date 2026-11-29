@@ -140,9 +140,46 @@ drops it when no helper is parked (the search never waits for a helper to start;
 search. The helper instances run `helper_main(slot)` once and never return; their JavaScript workers are started with the
 main one (`engine/aggro-mt-worker.js`, role `helper`).
 
+### Stack size (A.4)
+
+Every slot stack is filled with `0xA5` when it is set up (slot 0: the free part of the linker's stack) and
+`mt_stack_scan(k)` finds the deepest byte ever written. Measured (`node tests/bench-aggro-mt.js --only stack`: main
+search with 3 helpers and a ponder instance searching at the same time; think 2500 ms on the 10 middlegame positions of
+`tests/bench-delay-mode.js`, think 5000 ms = deep mode with forcing lines, Tal's look, rescue look and the mate prover on
+Plaskett's puzzle, WAC.001/.002/.004-like attacks, a pawn and a rook ending, the ponder instance think 4000 ms on the same,
+and `analyze` 3000 ms): **main 204 KB, helpers 206 / 223 / 229 KB, ponder instance 228 KB** of 16 MiB, i.e. at least 71x
+headroom, so the stacks stay at 16 MiB (`CV.AGGRO_SLOT_STACK_MB`; the rule was "keep 16 MiB with at least 4x headroom").
+A wasm stack overflow would overwrite the block below silently (no guard page): after every search the worker checks
+that the lowest 256 bytes of its stack still hold the pattern (`mt_stack_ok`) and otherwise reports a fatal error, which
+shuts the whole engine down. Upstream's native 64 MiB helper stacks are not a wasm requirement.
+
 ### The shared table (Part 2)
 
 Only the owner (role main) may resize (`set_tt_mb`), clear (`clear_hash`) or age (`new_search` at the start of a search)
-the table; a ponder instance stores with the current age and never bumps it, so dozens of ponder slices per move do not
-age the main tree out (the replacement rule is `old_depth - 8 * age_diff`). A private table (`mt_private_tt`) serves a
+the table; a ponder instance stores with the current age and never bumps it. A private table (`mt_private_tt`) serves a
 ponder instance's warm-up, the isolation test and, optionally, the ranking scans.
+
+**The age, and `store()`'s rule, under this scheme (D.2).** `TranspositionTable::store` (search.rs) does two things:
+
+1. *Same position already in the bucket:* the old entry is kept when the new one is not exact, is more than 3 plies
+   shallower, **and the old one has the current age**; otherwise it is overwritten (keeping its move if the new one has
+   none).
+2. *Other positions:* an empty slot first, else the slot with the lowest `old_depth - 8 * age_diff` (6-bit age, wrapping
+   at 64) is replaced, whatever the new entry's depth.
+
+With the age bumped by the main search only (once per real search: our move, a hit's top-up, the game review):
+
+* Pondering after our move M stores with M's age. In rule 1 a shallow ponder or ranking entry therefore never replaces a
+  deeper entry of M's tree on the same position (same age), and a deeper ponder result does. In rule 2 M's entries and the
+  ponder entries compete by depth alone (`age_diff` 0): a bucket keeps its deeper entry and the shallow slot churns, so the
+  12 ms ranking scans mostly replace each other or M's shallow leaves.
+* Our next search M+1 bumps the age: the ponder tree and M's tree are now one generation old (`value - 8`), the preferred
+  victims for M+1's own stores, but every probe still finds them (`probe` ignores the age): this is how a `late` or a
+  `miss` that transposes gets the ponder work back.
+* Had every search bumped the age (2.0.6 behaviour, harmless with separate tables), the 20-60 ponder searches of one
+  opponent turn would make M's tree 20-60 generations old within one move (`- 160` and more: always the victim in rule 2),
+  rule 1's "same age" protection would never hold (any shallower ponder store would overwrite a deeper entry of M), and
+  after 64 searches the 6-bit age would wrap, making old entries look new again. Bumping only on the main search avoids all
+  three.
+* `hashfull` counts entries of the current age only, so after pondering it shows the ponder work as part of the current
+  generation until the next main search.
