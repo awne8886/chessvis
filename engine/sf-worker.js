@@ -20,11 +20,57 @@
     if (!started && m && typeof m === 'object' && m.type === 'sfinit') { started = true; start(m); return; }
     early.push(m);              // UCI before sfinit does not happen (background.js sends sfinit first); kept only so nothing is lost
   };
+  function installInfoFilter() {
+    const rawPost = self.postMessage;
+    if (typeof rawPost !== 'function') return;
+    const INFO_THROTTLE_MS = 120;
+    const lastState = new Map();     // mpv -> { depth, pv0, at }
+    const pendingInfo = new Map();   // mpv -> buffered exact info line
+    let lastMiscAt = 0;
+    const flushPending = () => {
+      if (!pendingInfo.size) return;
+      for (const line of pendingInfo.values()) rawPost.call(self, line);
+      pendingInfo.clear();
+    };
+    self.postMessage = function (msg) {
+      if (typeof msg !== 'string') return rawPost.apply(self, arguments);
+      if (!msg.startsWith('info ')) {
+        if (msg.startsWith('bestmove') || msg === 'readyok') { flushPending(); lastState.clear(); }
+        return rawPost.call(self, msg);
+      }
+      if (msg.startsWith('info string ')) return rawPost.call(self, msg);
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const pvM = / pv (\S+)/.exec(msg);
+      const scM = /\bscore (cp|mate) (-?\d+)/.exec(msg);
+      const dM = /\bdepth (\d+)/.exec(msg);
+      if (!pvM || !scM || !dM) {
+        if (now - lastMiscAt >= INFO_THROTTLE_MS) { lastMiscAt = now; return rawPost.call(self, msg); }
+        return;
+      }
+      if (msg.includes(' lowerbound') || msg.includes(' upperbound')) {
+        if (now - lastMiscAt >= INFO_THROTTLE_MS) { lastMiscAt = now; return rawPost.call(self, msg); }
+        return;
+      }
+      const mpvM = /\bmultipv (\d+)/.exec(msg);
+      const mpv = mpvM ? +mpvM[1] : 1;
+      const depth = +dM[1];
+      const pv0 = pvM[1];
+      const prev = lastState.get(mpv);
+      const immediate = !prev || depth !== prev.depth || pv0 !== prev.pv0 || scM[1] === 'mate' || (now - prev.at >= INFO_THROTTLE_MS);
+      if (immediate) {
+        pendingInfo.delete(mpv);
+        lastState.set(mpv, { depth, pv0, at: now });
+        return rawPost.call(self, msg);
+      }
+      pendingInfo.set(mpv, msg);
+    };
+  }
   function start(init) {
     self.onmessage = null;      // the loader installs its own handler only if there is none
+    installInfoFilter();
     const wasmUrl = decodeURIComponent((self.location.hash || '#').slice(1).split(',')[0] || '');
     const module = init.module && typeof WebAssembly !== 'undefined' && init.module instanceof WebAssembly.Module ? init.module : null;
-    const say = (t) => { try { postMessage('info string sf-worker: ' + t); } catch (e) { /* ignore */ } };
+    const say = (t) => { try { self.postMessage('info string sf-worker: ' + t); } catch (e) { /* ignore */ } };
     if (module) {
       const origFetch = self.fetch, origInst = WebAssembly.instantiateStreaming;
       const restore = () => { self.fetch = origFetch; WebAssembly.instantiateStreaming = origInst; };

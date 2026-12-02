@@ -147,7 +147,8 @@ async function stackBench() {
   for (const f of SHARP.slice(0, 2)) await eng.main.request({ type: 'analyze', ...fenMsg(f), ms: 3000 });
   const st = await eng.main.request({ type: 'stats', slots: [0, 1, 2, 3, p.slot] });
   const kb = (b) => Math.round(b / 1024);
-  const rows = Object.entries(st.stacks).map(([k, b]) => ({ slot: +k, role: +k === 0 ? 'main' : +k === p.slot ? 'ponder' : 'helper', highWaterKb: kb(b), stackKb: +k === 0 ? 16384 : 16384, headroom: +(16 * 1048576 / Math.max(1, b)).toFixed(1) }));
+  const stackMb = require('./_load').load().AGGRO_SLOT_STACK_MB;
+  const rows = Object.entries(st.stacks).map(([k, b]) => { const mb = +k === 0 ? 2 : stackMb; return { slot: +k, role: +k === 0 ? 'main' : +k === p.slot ? 'ponder' : 'helper', highWaterKb: kb(b), stackKb: mb * 1024, headroom: +(mb * 1048576 / Math.max(1, b)).toFixed(1) }; });
   out.stack = { rows, seconds: Math.round((Date.now() - t0) / 1000) };
   console.table(rows);
   await eng.close();

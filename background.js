@@ -322,6 +322,7 @@ function sfInfo(line) {
   const p = CV.sfParseInfo(line);
   if (!p || p.bound) return;                                     // lowerbound / upperbound lines are not exact
   if (p.mpv === 1) { job.depthDone = p.depth; job.pv = CV.sfParsePv(line); job.pvDepth = p.depth; (job.depthAt || (job.depthAt = [])).push([p.depth, Date.now() - job.startedAt]); }
+  if (job.onScore) job.onScore(p);
   if (job.multipv >= 2) job.lines.set(p.mpv, { uci: p.uci, depth: p.depth, cp: p.cp, mate: p.mate });
   if (job.mode === 'delay') sfCheckStop(job, 'info');
 }
@@ -401,6 +402,7 @@ async function analyzeStockfishNow(fen, depth, imperfection, maxMs, startFen, mo
   sfHashFrom(msg);
   try { await sfEnsureCurrent(); } catch (e) { return { error: 'Stockfish: could not start (' + ((e && e.message) || e) + ')' }; }
   // 1) a reply already found while pondering wins; anything else stops the ponder workers at once (stop + isready, never waited for)
+  if (ponderKind === 'aggro') ponderCancel();                                // inactive-engine idling: stop Aggro pondering when Stockfish runs
   if (!msg.ponder) { if (ponderKind === 'sf') ponderCancel(); }
   else {
     const hist = typeof startFen === 'string' && Array.isArray(moves);
@@ -529,6 +531,56 @@ function sfHitSearch(fen, startFen, moves, ms) {
     if (sfCurrent) { if (sfNext) sfNext.resolve(null); sfNext = job; sfSendStop(sfCurrent, 'superseded'); } else sfStart(job);
   });
 }
+// ---- 2.0.9: opt-in Hybrid "Sound Tal" (aggroHybridCheck) ----
+// A short Stockfish search of one position on the main Stockfish worker, which must be running and idle (the check never
+// starts Stockfish inside a move, never stops or replaces a Stockfish search, and never changes the MultiPV setting of a
+// later search: sfStart sends MultiPV only when it differs). Resolves { uci, depth, score } (score: side to move, mates
+// +-100000) or null.
+function sfQuickScore(fen, startFen, moves, ms) {
+  if (!sf || sfCurrent || sfNext) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let bestLine = null;
+    const job = { fen, startFen, moves, depth: 1, maxMs: 0, imperfection: 0, multipv: 1, lines: new Map(), mode: 'delay', clockGo: null,
+      softMs: ms, hardMs: ms, depthDone: 0, pv: [], pvDepth: 0, topUp: true,
+      onScore: (p) => { if (p.mpv === 1) bestLine = p; },
+      resolve: (r) => resolve(r && r.uci && bestLine ? { uci: r.uci, depth: r.depth, score: CV.sfScoreValue(bestLine.cp, bestLine.mate) } : null) };
+    try { sfStart(job); } catch (e) { sfCurrent = null; resolve(null); }
+  });
+}
+const hybridDbg = { checks: 0, overrides: 0, skipped: {}, last: null };
+const hybridSkip = (res, why) => { hybridDbg.skipped[why] = (hybridDbg.skipped[why] || 0) + 1; return { ...res, hybrid: { skipped: why } }; };
+// AggroChess's move against Stockfish's: when Stockfish's best move is better than AggroChess's by more than the tolerance
+// (two short searches: the position, and the position after AggroChess's move), Stockfish's move is played instead and
+// the result says so (hybridOverride, talUci). Skipped (the move stands) for book moves and mates, when Stockfish is not
+// running yet (it is started for the next move), busy, or when the clock's hard limit has no room for the check.
+async function aggroHybridCheck(msg, res, t0) {
+  if (!msg || !msg.aggroHybridCheck || !res || res.error || !res.uci) return res;
+  if (res.score === 'book' || /^mate/.test(String(res.score))) return hybridSkip(res, 'book or mate');
+  const v = CV.sanitize({ aggroHybridToleranceCp: msg.aggroHybridToleranceCp, aggroHybridMs: msg.aggroHybridMs });
+  const checkMs = v.aggroHybridMs || CV.DEFAULTS.aggroHybridMs;
+  const tolCp = v.aggroHybridToleranceCp || CV.DEFAULTS.aggroHybridToleranceCp;
+  if (!sf) { sfEnsureCurrent().catch(() => {}); return hybridSkip(res, 'stockfish starting'); }
+  if (sfCurrent || sfNext) return hybridSkip(res, 'stockfish busy');
+  const b = CV.aggroBudget({ thinkMs: msg.ms, softMs: msg.softMs, spentMs: msg.spentMs, clock: Number(msg.hard) > 0 && Number(msg.soft) > 0 ? { soft: msg.soft, hard: msg.hard } : null });
+  if (b.hard && b.hard - (Date.now() - t0) < checkMs + 60) return hybridSkip(res, 'no time');
+  hybridDbg.checks++;
+  const hist = typeof msg.startFen === 'string' && Array.isArray(msg.moves);
+  const baseFen = hist ? msg.startFen : msg.fen, baseMoves = hist ? msg.moves : [];
+  const before = await sfQuickScore(msg.fen, baseFen, baseMoves, Math.ceil(checkMs * 0.55));
+  if (!before || before.uci === res.uci) { hybridDbg.last = { tal: res.uci, sf: before && before.uci, same: !!before }; return { ...res, hybrid: { checked: !!before, same: !!before } }; }
+  const after = await sfQuickScore(msg.fen, baseFen, [...baseMoves, res.uci], Math.ceil(checkMs * 0.45));
+  if (!after) return hybridSkip(res, 'no score');
+  const dropCp = before.score - -after.score;                 // Stockfish's best move vs AggroChess's, side to move's view
+  hybridDbg.last = { tal: res.uci, sf: before.uci, dropCp, tolCp };
+  if (dropCp <= tolCp) return { ...res, hybrid: { checked: true, dropCp } };
+  hybridDbg.overrides++;
+  const san = CV.pgn && msg.fen ? CV.pgn.sanFromFen(msg.fen, before.uci) : null;
+  // a hit's top-up would replace the move again (its final move comes later): dropped
+  const out = { ...res, uci: before.uci, best: before.uci, san, sacrifice: false, swindle: false, talUci: res.uci, talSan: res.san || null,
+    hybridOverride: true, hybrid: { checked: true, dropCp, tolCp } };
+  delete out.topUp; delete out.score;
+  return out;
+}
 
 // ======================= Icon download (brilliant layer c) =======================
 // The page cannot read chess.com's icon images (another origin taints a canvas), the background page can fetch them with
@@ -654,7 +706,7 @@ function spawnAggroWorker(label, ttMb, mt) {
       if (h.dead) { reject(new Error('worker was terminated')); return; }
       id = ++h.seq;
       const timer = setTimeout(() => { h.pending.delete(id); reject(new Error('no answer within ' + timeoutMs + ' ms')); notifyIdle(); }, timeoutMs);
-      h.pending.set(id, { resolve, reject, timer, think: msg.type === 'think', search: msg.type === 'think' || msg.type === 'analyze' });
+      h.pending.set(id, { resolve, reject, timer, think: msg.type === 'think', search: msg.type === 'think' || msg.type === 'analyze' || msg.type === 'ponder' });
       if (h.mt) h.mtEngine.lastId.set(h.slot, id);
       try { h.worker.postMessage({ ...msg, id }); } catch (e) { h.pending.delete(id); clearTimeout(timer); reject(e); }
     });
@@ -768,8 +820,10 @@ const AGGRO_MT_WASM = 'engine/aggrochess-mt-simd.wasm';
 const AGGRO_MT_CONFIG_MS = 3000;          // timeout of a config request (threads, hash) to the idle main instance
 let aggroMt = null;                       // the running shared engine, or null
 let aggroMtModuleP = null;                // { module, bytes } of AGGRO_MT_WASM, compiled once per engine start
+let slot0Ponder = null;                   // active zero-restart ponder on slot 0 (Layout v2): { token, startFen, base, opp, id, promise, startedAt }
 const aggroMtDbg = { file: null, maxMemory: null, needMb: null, slots: 0, helpersParked: 0, helpersStarted: 0, threads: 1, hashMb: null, sharedPonder: false,
-  stackHighWater: null, memoryBytes: null, failures: [], failed: null, starts: 0, teardowns: 0, retired: 0, reused: 0, retireMs: [], startMs: null, configs: 0 };
+  stackHighWater: null, memoryBytes: null, failures: [], failed: null, starts: 0, teardowns: 0, retired: 0, reused: 0, retireMs: [], startMs: null, configs: 0,
+  slot0PonderStarts: 0, slot0PonderHits: 0, slot0PonderMisses: 0, slot0PonderTimeouts: 0, slot0PonderDeepHandoffs: 0 };
 // the page's settings for AggroChess (analyze / aggroIdle / warm messages)
 const aggroCfg = { threads: CV.DEFAULTS.aggroThreads, hashMb: CV.DEFAULTS.aggroHashMb, ponder: CV.DEFAULTS.aggroPonder };
 function aggroCfgFrom(msg) {
@@ -857,11 +911,40 @@ function aggroMtSlotRecord(eng, k, role, worker) {
   return rec;
 }
 
+// Layout-version-aware control word index (v1: row * maxSlots + k; v2: k * ctlRows + row, 64-byte aligned per slot).
+function aggroMtWord(eng, row, k) {
+  return eng.layout.version >= 2 ? k * eng.layout.ctlRows + row : row * eng.layout.maxSlots + k;
+}
 // The stop word of slot k: "stop every search up to request id `id`" (src/mt.rs: stop >= run). Never lowered.
 function aggroMtStopWord(eng, k, id) {
   if (!eng || eng.dead || !eng.ctl || !(id > 0)) return;
-  const i = 0 * eng.layout.maxSlots + k;
+  const i = aggroMtWord(eng, 0, k);
   if (Atomics.load(eng.ctl, i) < id) Atomics.store(eng.ctl, i, id);
+  if (eng.layout.version >= 2 && k === 0) aggroMtClearPonder(eng);
+}
+function aggroMtClearPonder(eng) {
+  if (!eng || eng.dead || !eng.ctl || eng.layout.version < 2) return;
+  const i = aggroMtWord(eng, 6, 0);
+  if (Atomics.load(eng.ctl, i) !== 0) { Atomics.store(eng.ctl, i, 0); Atomics.notify(eng.ctl, i, 1); }
+}
+// Seamless zero-restart ponderhit on slot 0: write remaining soft/hard limits and clear CTL_PONDER = 0.
+function aggroMtPonderHit(eng, softMs, hardMs) {
+  if (!eng || eng.dead || !eng.ctl || eng.layout.version < 2) return false;
+  Atomics.store(eng.ctl, aggroMtWord(eng, 7, 0), Math.max(0, Math.round(Number(softMs) || 0)));
+  Atomics.store(eng.ctl, aggroMtWord(eng, 8, 0), Math.max(0, Math.round(Number(hardMs) || 0)));
+  const i = aggroMtWord(eng, 6, 0);
+  Atomics.store(eng.ctl, i, 0);
+  Atomics.notify(eng.ctl, i, 1);
+  return true;
+}
+function stopSlot0Ponder(reason) {
+  const sp = slot0Ponder;
+  if (!sp) return null;
+  slot0Ponder = null;
+  if (reason === 'miss') aggroMtDbg.slot0PonderMisses++;
+  if (aggroMain && !aggroMain.dead && sp.id) aggroMain.stop(sp.id);
+  if (aggroMt && !aggroMt.dead) aggroMtClearPonder(aggroMt);
+  return sp;
 }
 
 // Starts the shared engine; returns the main handle at once (its `ready` settles when everything runs). On any failure
@@ -891,9 +974,14 @@ function aggroMtMain() {
     if (!plan.maxMb) plan = planFor(aggroThreadsEff() - 1, CV.AGGRO_SHARED_PONDER && aggroCfg.ponder ? ponderEffectiveCount(ponderCap) : 0);
     aggroMtDbg.needMb = plan.needMb;
     let memory = null, why = null;
+    const preSizeMb = Math.ceil(26 + Math.max(aggroCfg.hashMb, CV.DEFAULTS.aggroHashMb) + (plan.args.helpers + plan.args.ponders) * (CV.AGGRO_SLOT_STACK_MB + 3) + 16);
     for (const mb of plan.candidatesMb) {
-      try { memory = new WebAssembly.Memory({ initial: lim.initial, maximum: mb * 16, shared: true }); eng.maxMb = mb; break; }
-      catch (e) { why = String((e && e.message) || e); }
+      const initPages = Math.max(lim.initial, Math.min(mb * 16, preSizeMb * 16));
+      try { memory = new WebAssembly.Memory({ initial: initPages, maximum: mb * 16, shared: true }); eng.maxMb = mb; break; }
+      catch (e) {
+        try { memory = new WebAssembly.Memory({ initial: lim.initial, maximum: mb * 16, shared: true }); eng.maxMb = mb; break; }
+        catch (e2) { why = String((e2 && e2.message) || e2); }
+      }
     }
     if (!memory) throw new Error('no shared memory could be made (need ' + plan.needMb + ' MiB' + (why ? ': ' + why : '') + ')');
     eng.memory = memory; eng.module = module;
@@ -971,7 +1059,7 @@ async function aggroMtEnsureHelpers(eng, n) {
 function aggroMtParked(eng) {
   if (!eng.ctl) return 0;
   let n = 0;
-  for (const h of eng.helpers) { const s = Atomics.load(eng.ctl, 2 * eng.layout.maxSlots + h.slot); if (s >= 1) n++; }
+  for (const h of eng.helpers) { const s = Atomics.load(eng.ctl, aggroMtWord(eng, 2, h.slot)); if (s >= 1) n++; }
   return n;
 }
 
@@ -1036,7 +1124,7 @@ function aggroMtTeardown(eng, why, failed) {
   ponderSpares = ponderSpares.filter((w) => !mine(w)); ponderActive = ponderActive.filter((w) => !mine(w)); ponderCancelling = ponderCancelling.filter((w) => !mine(w));
   eng.slots.clear(); eng.ponderFree = [];
   if (aggroMain && aggroMain.mtEngine === eng) aggroMain = null;
-  if (aggroMt === eng) aggroMt = null;
+  if (aggroMt === eng) { aggroMt = null; slot0Ponder = null; }
   aggroMtModuleP = null;
   aggroMtDbg.teardowns++;
   if (failed) {
@@ -1470,6 +1558,7 @@ const ponderEffectiveCount = (setting) => CV.ponderWorkerCount(setting, typeof n
 function ponderStop() {             // stop working (ALL job workers), keep what was found (used after a hit)
   idleToken++;
   idleInfo.pondering = false;
+  stopSlot0Ponder('stop');
   const act = ponderActive;
   ponderActive = [];
   for (const w of act) { if (w.kind === 'sf') sfRelease(w, true); else aggroRelease(w); }   // 2.0.2: idle AggroChess workers are kept
@@ -1528,10 +1617,42 @@ async function runIdleJob(msg, token) {
   // the workers of this job: ponderCap of them when pondering, one for the evaluation line alone. 2.0.2: a recycled
   // worker that searched the opponent's move just played (the position before our move) comes first.
   if (msg.ponder) ponderDbg.jobs++;
-  const pool = ponderClaim(msg.ponder ? Math.max(1, ponderCap) : 1, msg.moves.length >= 1 ? CV.ponderKey(msg.startFen, msg.moves.slice(0, -1)) : null);
   const doPonder = !!msg.ponder && legal.length > 0;
+  const predictedOk = doPonder && !!predicted && legal.some((m) => m.uci === predicted);
+  const canSlot0Ponder = !!(predictedOk && aggroSharedPonderOn() && aggroMt && aggroMt.layout && aggroMt.layout.version >= 2 &&
+    CV.AGGRO_MT_SLOT0_PONDER && main && main.mt && !main.busy() && !slot0Ponder);
+  const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined;
+  const backupCap = canSlot0Ponder ? CV.aggroBackupPonderCap(cores, ponderCap) : Math.max(1, ponderCap);
+  const pool = ponderClaim(msg.ponder ? backupCap : 1, msg.moves.length >= 1 ? CV.ponderKey(msg.startFen, msg.moves.slice(0, -1)) : null);
   if (doPonder) ponder.begin(msg.startFen, msg.moves, legal.map((m) => m.uci));
   const req = (w, m, ms) => w.request(m, ms * AGGRO_THINK_FACTOR + AGGRO_THINK_MARGIN_MS + 200);
+
+  let predictedTaken = false, passes = null;
+  if (canSlot0Ponder) {
+    // Zero-restart slot 0 ponder on the predicted opponent reply with all Lazy SMP helpers; backup slots rank and
+    // warm secondary replies (#2, #3, ...) with lower TT eviction priority.
+    const ponderMs = Math.max(budget, ponderCeiling(msg, budget));
+    aggroEnsureOptions(main);
+    // ms = the ponder's ceiling: the engine ends a ponder that is neither hit nor stopped by then (2.0.9), and its move
+    // is kept like any reply search's
+    const pr = main.request({ type: 'ponder', ...posFor(msg.startFen, [...msg.moves, predicted]), ms: ponderMs }, ponderMs * AGGRO_THINK_FACTOR + AGGRO_THINK_MARGIN_MS);
+    const sp = { token, startFen: msg.startFen, base: msg.moves.slice(), opp: predicted, id: pr.id, promise: pr, startedAt: Date.now() };
+    slot0Ponder = sp;
+    aggroMtDbg.slot0PonderStarts++;
+    predictedTaken = true;
+    pr.then((r) => {
+      if (slot0Ponder === sp) slot0Ponder = null;
+      if (token === idleToken) {
+        const res = aggroResult(r);
+        if (res) ponder.addResult(predicted, { ...res, ms: Date.now() - sp.startedAt });
+      }
+    }, () => {
+      // no answer in time: never leave slot 0 searching (the next real search would queue behind it)
+      if (slot0Ponder === sp) slot0Ponder = null;
+      aggroMtDbg.slot0PonderTimeouts++;
+      if (main && !main.dead && sp.id) main.stop(sp.id);
+    });
+  }
 
   // shared queue 1 - ranking: how good is each opponent move for the opponent? (a very short search after each)
   const scoreOf = new Map();
@@ -1557,10 +1678,8 @@ async function runIdleJob(msg, token) {
   // shared queue 2 - replies, most likely opponent move first, each with its own slice; nothing starts after the deadline
   const slice = Math.max(PONDER_SLICE_MIN_MS, Math.min(PONDER_SLICE_MAX_MS, Math.round(budget / 6)));
   let replyNext = 0;
-  // 2.0.0: AggroChess's own predicted move gets its reply first, on the first worker that is ready, while the others start
-  // ranking; the reply queue then skips it.
-  const predictedOk = doPonder && !!predicted && legal.some((m) => m.uci === predicted);
-  let predictedTaken = false, passes = null;
+  // 2.0.0: AggroChess's own predicted move gets its reply first, on the first worker that is ready (or slot 0 above),
+  // while the others start ranking; the reply queue then skips it.
   const getPasses = () => passes || (passes = createReplyPasses({ token, ranked: rankedList, firstSlice: slice, left, until: !!msg.ponderUntilMove,
     workers: pool, depthCap: 0, single: false, skipFirst: () => (predictedTaken ? predicted : null) }));
   const replySearch = async (w, c) => {
@@ -1667,7 +1786,8 @@ function aggroHitTopUp(msg, e, t0) {
 // The real request. Never throws: failures come back as { error } .
 async function analyzeAggro(msg) {
   aggroThinking++;                     // while a real search runs, no spare ponder worker is made (see ponderTopUp)
-  try { return await analyzeAggroNow(msg); } finally { aggroThinking--; ponderTopUp(); }
+  const t0 = Date.now();
+  try { return await aggroHybridCheck(msg, await analyzeAggroNow(msg), t0); } finally { aggroThinking--; ponderTopUp(); }
 }
 async function analyzeAggroNow(msg) {
   const t0 = Date.now();
@@ -1678,8 +1798,35 @@ async function analyzeAggroNow(msg) {
     // stretched to the human-like pause (msg.softMs) when that is longer, never above the clock's hard limit. T10: a quick
     // look that turned out not obvious already used msg.spentMs of the think time.
     const b = CV.aggroBudget({ thinkMs: msg.ms, softMs: msg.softMs, spentMs: msg.spentMs, clock: Number(msg.hard) > 0 && Number(msg.soft) > 0 ? { soft: msg.soft, hard: msg.hard } : null });
-    if (!msg.ponder) ponderCancel();
+    if (ponderKind === 'sf') ponderCancel();                   // inactive-engine idling: stop Stockfish pondering when Aggro runs
+    let drainingSlot0 = null;
+    if (!msg.ponder) { drainingSlot0 = stopSlot0Ponder('stop'); ponderCancel(); }
     else {
+      // 2.0.9 zero-restart ponderhit: slot 0 (all Lazy SMP helpers) has been searching exactly this position. It goes on
+      // in the same tree for the hit pause (msg.hitSoftMs: the time 2.0.8's top-up search gets) or, with no pause (a quick
+      // look), answers at once. Its move is then stored like any reply search's, so the usual hit below plays it: ponder
+      // stats count it, no top-up repeats the pause, and a full search after a quick look hits again.
+      const spHit = hist && slot0Ponder && slot0Ponder.startFen === msg.startFen &&
+        msg.moves.length === slot0Ponder.base.length + 1 &&
+        slot0Ponder.base.every((m, i) => msg.moves[i] === m) &&
+        msg.moves[msg.moves.length - 1] === slot0Ponder.opp;
+      if (spHit) {
+        const sp = slot0Ponder;
+        slot0Ponder = null;                                    // detach first: ponderStop() stops only the backup slots
+        ponderStop();                                          // the backup slots stop (their results are kept)
+        const left = hitLeftMs(msg, t0);
+        // a ponder never runs in deep mode: a pause long enough for deep mode goes to the usual top-up think instead
+        // (below, as in 2.0.8: Tal's look and the deep-only terms included), and slot 0 just answers now
+        const deepMs = (aggroOpt.values && aggroOpt.values.deep_min_ms) || CV.DEFAULTS.aggroDeepMinMs;
+        const ms = left >= CV.HIT_TOPUP_MIN_MS && left < deepMs ? left : 0;   // 0 = stop now (best move of the last completed depth)
+        if (ms === 0 && left >= deepMs) aggroMtDbg.slot0PonderDeepHandoffs++;
+        aggroMtPonderHit(aggroMt, ms, ms);
+        const r = await Promise.race([sp.promise.catch(() => null), new Promise((res) => setTimeout(() => res(null), ms + AGGRO_STOP_TIMEOUT_MS + 500))]);
+        const res = aggroResult(r);
+        if (res && res.uci && ponder.addResult(sp.opp, { ...res, ms: Date.now() - sp.startedAt })) aggroMtDbg.slot0PonderHits++;
+        else if (!res && aggroMain && !aggroMain.dead && sp.id) { aggroMain.stop(sp.id); drainingSlot0 = sp; }   // never left running
+      }
+      drainingSlot0 = stopSlot0Ponder('miss') || drainingSlot0;
       const d = ponder.decide(hist ? msg.startFen : null, hist ? msg.moves : null);
       psDecide('aggro', msg, d, hist ? msg.startFen : null, hist ? msg.moves : null);   // PONDER_STATS (temporary)
       if (d.decision === 'hit') {
@@ -1723,6 +1870,7 @@ async function analyzeAggroNow(msg) {
       }
       ponderCancel();                                          // miss, late or no entry yet: the ponder workers never delay a real think
     }
+    if (drainingSlot0) await Promise.race([drainingSlot0.promise.catch(() => null), new Promise((r) => setTimeout(r, 50))]);
     await aggroApplyConfig();                                    // 2.0.7: threaded or not, Lazy SMP threads, hash size (idle main only)
     let h = await aggroMainReady();                              // 2.0.4: shut down while it waited (B1): a fresh one
     // 2) older requests' results would be stale
@@ -1817,8 +1965,6 @@ function spawnSfWorker(label, hashMb) {
     h.worker.onerror = (e) => { console.error('[ChessVision] Stockfish (' + label + ') error', e && e.message); h.kill('error'); };
     // warm-up: the first search of a fresh engine pays for its own lazy set-up; do it before the worker counts as ready
     const t0 = Date.now();
-    h.worker.postMessage('ucinewgame');
-    if (!(await h.sync(SF_STOP_TIMEOUT_MS))) throw new Error('no readyok after ucinewgame');
     await h.search(SF_WARM_FEN, [], 'go movetime ' + SF_WARM_MS, 'warm');
     h.worker.postMessage('ucinewgame');
     if (!(await h.sync(SF_STOP_TIMEOUT_MS))) throw new Error('no readyok after the warm-up');
@@ -2390,6 +2536,7 @@ api.runtime.onMessage.addListener((msg, sender) => {
         stopMs: ponderDbg.stopMs.slice(), lateStops: ponderDbg.lateStops, lateStopHits: ponderDbg.lateStopHits, claimedWhileStopping: ponderDbg.claimStopping },
       aggroWorkers: { jobs: ponderDbg.jobs, spawns: ponderDbg.aggroSpawns, respawnsPerMove: ponderDbg.jobs ? +(ponderDbg.aggroSpawns / ponderDbg.jobs).toFixed(2) : null, recycled: ponderDbg.aggroRecycled, killed: ponderDbg.aggroKilled, coldClaims: ponderDbg.claimCold, warmLineFirst: ponderDbg.claimWarmLine, recycle: !!CV.AGGRO_PONDER_RECYCLE } },
       verify: { checks: aggroDbg.verifyChecks, warnings: aggroDbg.verifyWarnings, last: aggroDbg.lastVerify },
+      hybrid: { checks: hybridDbg.checks, overrides: hybridDbg.overrides, skipped: { ...hybridDbg.skipped }, last: hybridDbg.last },   // 2.0.9
       options: { wanted: aggroOpt.values, key: aggroOpt.key === CV.AGGRO_OPTIONS_DEFAULT_KEY ? 'default' : 'custom', optionsSupported: aggroOptDbg.supported, inUse: aggroOptDbg.applied,   // 2.0.8
         dev: aggroOptDbg.dev, rejected: aggroOptDbg.rejected.slice(), deep: aggroOptDbg.deepLast, deepSearches: aggroOptDbg.deepSearches, mainSearches: aggroOptDbg.mainSearches,
         changes: aggroOptDbg.changes, sent: aggroOptDbg.sent, mainKeyCurrent: !!(aggroMain && aggroMain.optionsKey === aggroOpt.key) },

@@ -20,9 +20,16 @@ engine/aggrochess-simd.wasm - the same engine built with simd128 (chosen when We
                               2.0.8: src/lib.rs adds the run-time option exports (set_option, get_option, reset_options,
                               list_options; ChessVision's own code, GPL-3.0); the search code and every compiled-in default
                               are unchanged (tests/bench-engines.js --diff against 2.0.7: identical).
-                              engine/aggrochess.wasm      sha256 cb2996e3212b3e6bf478ddfac1d10682a25f61f6edb32343266fe648442ddd80
-                              engine/aggrochess-simd.wasm sha256 79efdc42d4d554d544b11cc764e2ac93d021b3eb4922698a03fe6b495220db0e
-                              (2.0.7: 7207bed530c6aac1dc2d6b591fe9c899f9978e1f81fc977598a981c073df967a,
+                              2.0.9: src/search.rs and src/nnue.rs get speed changes that keep every search the same
+                              (lazy NNUE accumulator updates, an uninitialised move list; tests/bench-engines.js --diff
+                              against 2.0.8: identical at fake clock steps 0.1 / 0.037 / 0.013 ms; the depth-8 signature
+                              unchanged) and src/lib.rs the export push_move (one move onto the current game, used by
+                              engine/aggro-mt-worker.js). Compiled-in defaults unchanged.
+                              engine/aggrochess.wasm      sha256 bcefd28ee88784be6ea39c1457ae0f15b014ff0f4889a117689cce1a0bf150bb
+                              engine/aggrochess-simd.wasm sha256 553af0bcd5fcdccaff0474bc9a8a302dbbdf71727b0f32e220203f495c9b99bb
+                              (2.0.8: cb2996e3212b3e6bf478ddfac1d10682a25f61f6edb32343266fe648442ddd80,
+                                      79efdc42d4d554d544b11cc764e2ac93d021b3eb4922698a03fe6b495220db0e;
+                               2.0.7: 7207bed530c6aac1dc2d6b591fe9c899f9978e1f81fc977598a981c073df967a,
                                       bf5d7821d6f02576d99229f847e434b33dd5025264c1410235bd75aec2b9053d)
 engine/aggrochess-mt-simd.wasm - 2.0.7: the same engine (AggroChess 4.6.1 + the same wrapper and changes, GPL-3.0) built for
                               threads: several instances on one shared WebAssembly.Memory (Lazy SMP helpers, ponder instances
@@ -36,8 +43,15 @@ engine/aggrochess-mt-simd.wasm - 2.0.7: the same engine (AggroChess 4.6.1 + the 
                               --export=__tls_align --export=__stack_pointer --export=__tls_base; then wasm-opt -O3 --enable-threads
                               --enable-simd + the feature set above, binaryen version_132). Byte-reproducible (two clean builds).
                               The Rust standard library (MIT OR Apache-2.0) is compiled in, as in the other builds.
-                              engine/aggrochess-mt-simd.wasm sha256 2b9afca450641d9ddbef35d810707f6aab16806c86304f5bf12819daa08fe094
-                              (2.0.7: 1c0878e6e2f2c39c8cc87e4cf0e4501b9381f801a5a3ce27e04b5b59a3a28187; 2.0.8: the same lib.rs exports)
+                              2.0.9 (threaded build only, behind cfg(target_feature = "atomics")): control words v2 (one
+                              64-byte line per slot, rows for a ponder flag and its soft / hard limits), 2 MiB slot
+                              stacks, a lock-free job hand-off to the helpers, reused per-thread search tables, a
+                              zero-restart ponder on the main slot (promoted on a hit, ended by a stop or by its own time
+                              limit), thread-diverse Lazy SMP with best-thread voting, and the rescue look / Tal's look /
+                              swindle tries shared out over the helpers (each bounded by the search's hard limit and its
+                              stop word). Details: docs/REFERENCE.md, 2.0.9 changelog.
+                              engine/aggrochess-mt-simd.wasm sha256 494bd4e76812d09bf16918053c78326852fd06dcf72a9245ce34660e970b1ec7
+                              (2.0.8: 2b9afca450641d9ddbef35d810707f6aab16806c86304f5bf12819daa08fe094; 2.0.7: 1c0878e6e2f2c39c8cc87e4cf0e4501b9381f801a5a3ce27e04b5b59a3a28187)
 
 Test positions (not shipped; tests/fixtures/aggrochess-4.6.1/): famous.epd, puzzles.epd and puzzles_extra.epd from
 AggroChess v4.6.1 (tag v4.6.1, tests/), GPL-3.0, (c) Rinarto Gibson, copied unchanged for tests/bench-solve.js (2.0.8).

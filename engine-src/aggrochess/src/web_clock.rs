@@ -67,6 +67,11 @@ pub struct Instant(f64);
 
 impl Instant {
     #[inline]
+    pub const fn zero() -> Instant {
+        Instant(0.0)
+    }
+
+    #[inline]
     pub fn now() -> Instant {
         Instant(now_ms())
     }

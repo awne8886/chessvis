@@ -58,7 +58,12 @@ async function mtEngine(opts = {}) {
   const lim = CV.wasmMemoryImport(bytes);
   const module = new WebAssembly.Module(bytes);
   const maxPages = Math.min(lim.maximum, Math.round((opts.maxMb || 1024) * 16));
-  const memory = new WebAssembly.Memory({ initial: lim.initial, maximum: maxPages, shared: true });
+  const stackMb = opts.stackMb || CV.AGGRO_SLOT_STACK_MB;
+  const nh = Math.max(0, (opts.helpers !== undefined ? opts.helpers : (opts.threads || 1) - 1));
+  const np = opts.ponders || 0;
+  const initMb = Math.ceil(26 + (opts.hashMb || 32) + (nh + np) * (stackMb + 3) + 16);
+  const initPages = Math.max(lim.initial, Math.min(maxPages, initMb * 16));
+  const memory = new WebAssembly.Memory({ initial: initPages, maximum: maxPages, shared: true });
   const script = path.join(ROOT, 'engine', 'aggro-mt-worker.js');
   const t0 = performance.now();
   const main = slotHandle(nodeWorker(script), 0, 'main');
@@ -66,27 +71,41 @@ async function mtEngine(opts = {}) {
   const info = await main.ready;
   const layout = info.layout;
   const ctl = new Int32Array(memory.buffer, layout.ctl, layout.ctlRows * layout.maxSlots);
-  const stackMb = opts.stackMb || CV.AGGRO_SLOT_STACK_MB;
+  const word = (row, k) => (layout.version >= 2 ? k * layout.ctlRows + row : row * layout.maxSlots + k);
   const helpers = [], ponders = [];
-  const nh = Math.max(0, (opts.helpers !== undefined ? opts.helpers : (opts.threads || 1) - 1));
   for (let i = 0; i < nh; i++) {
     const k = CV.AGGRO_MT_HELPER_SLOT0 + i, h = slotHandle(nodeWorker(script), k, 'helper');
     h.worker.postMessage({ type: 'init', module, memory, slot: k, role: 'helper', layout, stackMb });
     helpers.push(h);
   }
-  for (let i = 0; i < (opts.ponders || 0); i++) {
+  for (let i = 0; i < np; i++) {
     const k = CV.AGGRO_MT_PONDER_SLOT0 + i, h = slotHandle(nodeWorker(script), k, 'ponder');
     h.worker.postMessage({ type: 'init', module, memory, slot: k, role: 'ponder', layout, stackMb });
     ponders.push(h);
   }
   await Promise.all([...helpers, ...ponders].map((h) => h.ready));
   // the helpers park inside wasm right after 'ready': wait until all of them are (state word = 1)
-  const parked = () => { let n = 0; for (const h of helpers) if (Atomics.load(ctl, 2 * layout.maxSlots + h.slot) === 1) n++; return n; };
+  const parked = () => { let n = 0; for (const h of helpers) if (Atomics.load(ctl, word(2, h.slot)) === 1) n++; return n; };
   for (let i = 0; i < 400 && parked() < helpers.length; i++) await new Promise((r) => setTimeout(r, 5));
   const startMs = Math.round(performance.now() - t0);
-  const stop = (k, id) => { const i = k; if (Atomics.load(ctl, i) < id) Atomics.store(ctl, i, id); };
+  const stop = (k, id) => {
+    const i = word(0, k);
+    if (Atomics.load(ctl, i) < id) Atomics.store(ctl, i, id);
+    if (layout.version >= 2 && k === 0) {
+      Atomics.store(ctl, word(6, 0), 0);
+      Atomics.notify(ctl, word(6, 0), 1);
+    }
+  };
+  const ponderHit = (softMs, hardMs) => {
+    if (layout.version < 2) return false;
+    Atomics.store(ctl, word(7, 0), Math.max(0, Math.round(Number(softMs) || 0)));
+    Atomics.store(ctl, word(8, 0), Math.max(0, Math.round(Number(hardMs) || 0)));
+    Atomics.store(ctl, word(6, 0), 0);
+    Atomics.notify(ctl, word(6, 0), 1);
+    return true;
+  };
   const close = async () => { for (const h of [main, ...helpers, ...ponders]) await h.worker.terminate(); };
-  return { main, helpers, ponders, memory, ctl, layout, stop, close, parked, startMs, maxPages };
+  return { main, helpers, ponders, memory, ctl, layout, word, stop, ponderHit, close, parked, startMs, maxPages };
 }
 
 module.exports = { mtEngine, nodeWorker, slotHandle, ROOT };

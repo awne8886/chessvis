@@ -53,6 +53,9 @@
     aggroDevOptions: '',      // 2.0.8, experimental: upstream's AGGRO_DEV knobs, "x_name value" per line ('' = off)
     aggroShowEval: false,     // show a short evaluation line while the opponent is thinking
     aggroVerify: false,       // compare the engine's position with the page's (warn only)
+    aggroHybridCheck: false,  // opt-in "Sound Tal": quick Stockfish blunder-check on AggroChess's chosen move
+    aggroHybridToleranceCp: 180, // max centipawn drop vs Stockfish top move allowed before falling back
+    aggroHybridMs: 100,       // time budget (ms) for the quick Stockfish blunder-check
 
     // --- Stockfish options (shown only when the engine is Stockfish) ---
     sfUseClock: false,        // cap the search with a budget sized from my chess.com clock (never more than a quarter of what is left)
@@ -119,6 +122,8 @@
     aggroPressureStart: [1, 60, 1],
     aggroAfterSacBonus: [0, 300, 10],
     aggroRescueTtMb: [4, 64, 4],
+    aggroHybridToleranceCp: [50, 500, 10],
+    aggroHybridMs: [30, 300, 10],
     ponderMaxMs: [1000, 30000, 500],
     saveSacrificeThreshold: [1, 20, 1],
     maxSavedGames: [5, 200, 1],
@@ -429,8 +434,8 @@
   // Ponder instances on the main search's shared memory and table (Part 2). Default from tests/bench-aggro-shared.js
   // (see the 2.0.7 changelog).
   CV.AGGRO_SHARED_PONDER = true;
-  // Stack of every slot but the main one (MiB). See the 2.0.7 changelog (A.4) for the measured high-water marks.
-  CV.AGGRO_SLOT_STACK_MB = 16;
+  // Stack of every slot but the main one (MiB). Peak measured 229 KB (A.4): 2 MiB gives ~9x headroom.
+  CV.AGGRO_SLOT_STACK_MB = 2;
   // Shared memory maxima to try, largest first (MiB). The phone's Firefox may refuse to reserve a large one.
   CV.AGGRO_MT_MAX_MEMORY_MB = [2048, 1024, 512];
   // `late` with shared pondering: the ponder search on exactly the move played is stopped and its last completed depth
@@ -446,6 +451,32 @@
   // Slots: 0 = main, 1-6 = Lazy SMP helpers, 7-13 = ponder instances.
   CV.AGGRO_MT_HELPER_SLOT0 = 1;
   CV.AGGRO_MT_PONDER_SLOT0 = 7;
+  // Zero-restart ponderhit on slot 0 (Layout v2): slot 0 ponders the predicted reply with all Lazy SMP helpers.
+  CV.AGGRO_MT_SLOT0_PONDER = true;
+  // Device-aware recommendations (2.0.9; the panel's "Recommended for this device"). CV.DEFAULTS stay as they were.
+  CV.isAndroid = function (ua) {
+    return /android/i.test(String(ua !== undefined ? ua : (typeof navigator !== 'undefined' ? navigator.userAgent : '')));
+  };
+  // The main AggroChess table: 64 MB on Android, 128 MB elsewhere, at most maxMb (CV.aggroHashCap of the shared memory
+  // when known), always a valid setting (a multiple of 16 within LIMITS.aggroHashMb).
+  CV.recommendedHashMb = function (ua, maxMb) {
+    const lim = CV.LIMITS.aggroHashMb;
+    const target = Math.min(CV.isAndroid(ua) ? 64 : 128, Number(maxMb) > 0 ? Number(maxMb) : Infinity);
+    return Math.max(lim[0], Math.min(lim[1], Math.floor(target / lim[2]) * lim[2]));
+  };
+  // Search threads: cores - 1 (the page keeps one), at most 4 on Android and 7 elsewhere (LIMITS.aggroThreads).
+  CV.recommendedThreads = function (cores, ua) {
+    const c = Math.max(1, Math.floor(Number(cores)) || 1);
+    const max = CV.isAndroid(ua) ? 4 : 7;
+    return Math.min(max, Math.max(1, c - 1));
+  };
+  // Backup ponder slots alongside slot 0 pondering (2.0.9): at most 2 on <= 4 cores, at most 3 on more (never more than
+  // the ponder setting asks for, at least 1), so slot 0's Lazy SMP helpers keep the cores and the table stays its own.
+  CV.aggroBackupPonderCap = function (cores, requested) {
+    const c = Math.max(1, Math.floor(Number(cores)) || 1);
+    const cap = c <= 4 ? 2 : 3;
+    return Math.max(1, Math.min(cap, Number(requested) || 1));
+  };
 
   // The memory import of a WebAssembly binary: { initial, maximum, shared } in 64 KiB pages (maximum null = none), or
   // null when the module imports no memory (or the bytes are not a module). Only the import section is read.
@@ -505,7 +536,7 @@
   CV.aggroMtMemoryPlan = function ({ hashMb, helpers, ponders, stackMb, moduleMaxMb, baseMb, candidatesMb } = {}) {
     const h = Math.max(1, Number(hashMb) || 32), nh = Math.max(0, Number(helpers) || 0), np = Math.max(0, Number(ponders) || 0);
     const st = Math.max(1, Number(stackMb) || CV.AGGRO_SLOT_STACK_MB);
-    const base = Number(baseMb) || 40;
+    const base = Number(baseMb) || 26;
     const needMb = Math.ceil(base + h + 80 + nh * (st + 3) + np * (st + 3 + 80));
     const cap = Number(moduleMaxMb) || Infinity;
     const list = (candidatesMb || CV.AGGRO_MT_MAX_MEMORY_MB).map((m) => Math.min(m, cap)).filter((m, i, a) => a.indexOf(m) === i).sort((a, b) => b - a);
