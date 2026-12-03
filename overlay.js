@@ -278,6 +278,27 @@ details.subdet summary { font-weight: 500; color: #c7cfca; }
         devMsg,
         el('p', { class: 'note' }, 'AggroChess\u2019s hidden test settings (upstream: only with the AGGRO_DEV environment variable), one \u201cname value\u201d per line: x_sacbonus, x_aggression, x_contempt, x_tallook, x_prime, x_mateprobe, x_fortress, swindle and the other x_* names of AggroChess 4.6.1. Untested combinations can weaken the engine; empty = off. Copy debug info: aggro.options.')));
 
+    // 2.0.9: opt-in Hybrid "Sound Tal" (a quick Stockfish check of AggroChess's move), collapsed like Engine tuning
+    const hybridDet = el('details', { class: 'subdet' },
+      el('summary', {}, el('span', {}, el('span', { class: 'arrow' }, '\u25b8'), 'Sound Tal (Stockfish check)')),
+      el('div', { class: 'group' },
+        toggle('aggroHybridCheck', 'Check each move with Stockfish'),
+        slider('aggroHybridToleranceCp', 'Allowed loss', (v) => v + ' cp'),
+        slider('aggroHybridMs', 'Check time', fmtMs),
+        el('p', { class: 'note' }, 'Off by default. After AggroChess has chosen its move, Stockfish looks at the position and at the position after that move (Check time in total). If Stockfish\u2019s own move is better by more than Allowed loss (centipawns), Stockfish\u2019s move is played instead (Copy debug info: aggro.hybrid). Book moves and mates are never checked; the check is skipped when Stockfish is not running yet (it is started for the next move) or when the clock leaves no room. Costs Stockfish\u2019s memory and up to Check time per move; fewer sacrifices survive it.')));
+    // 2.0.9: one click to the search threads / hash this device can use (CV.recommendedThreads / CV.recommendedHashMb)
+    const recMsg = el('p', { class: 'note' });
+    const recommended = () => {
+      const nav = typeof navigator !== 'undefined' ? navigator : {};
+      return { aggroThreads: CV.recommendedThreads(nav.hardwareConcurrency, nav.userAgent), aggroHashMb: CV.recommendedHashMb(nav.userAgent) };
+    };
+    const recBtn = el('button', { type: 'button', class: 'btn' }, 'Recommended for this device');
+    recBtn.addEventListener('click', () => {
+      const r = recommended();
+      opts.onChange(r);
+      recMsg.textContent = 'Search threads ' + r.aggroThreads + ', search hash ' + r.aggroHashMb + ' MB (threads above 1 need the threaded engine; see the note below).';
+    });
+
     // ---- AggroChess options (visible only for AggroChess) ----
     const evalLine = el('p', { class: 'evalline', 'aria-live': 'polite' });
     const warnLine = el('p', { class: 'note warnline' });
@@ -288,6 +309,7 @@ details.subdet summary { font-weight: 500; color: #c7cfca; }
         el('div', { class: 'presets' }, ...presetBtns),
         presetNote,
         tuningDet,
+        hybridDet,
         toggle('aggroUseClock', 'Use the game clock'),
         toggle('aggroPonder', 'Ponder on opponent\u2019s time'),
         toggle('earlyPonder', 'Ponder as soon as the move is chosen'),
@@ -299,6 +321,8 @@ details.subdet summary { font-weight: 500; color: #c7cfca; }
         slider('aggroPonderHashMb', 'Ponder hash', (v) => v + ' MB'),
         slider('aggroThreads', 'Search threads', fmtInt),
         slider('aggroHashMb', 'Search hash', (v) => v + ' MB'),
+        el('div', { class: 'btns' }, recBtn),
+        recMsg,
         toggle('aggroShowEval', 'Show evaluation'),
         toggle('aggroVerify', 'Verify position with engine'),
         evalLine, warnLine,

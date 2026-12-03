@@ -194,20 +194,61 @@ impl Accumulator {
     /// `self` = `parent` updated for `mv` played on `board` (the position before the move),
     /// in one pass over the weights (no separate copy, one add/sub sweep per perspective).
     pub fn apply_from(&mut self, parent: &Accumulator, board: &Board, mv: Move) {
+        let d = AccDelta::from_move(board, mv);
+        self.apply_delta(parent, &d);
+    }
+
+    /// Apply a pre-extracted move delta from `parent` into `self` (lazy accumulator materialisation).
+    #[inline]
+    pub fn apply_delta(&mut self, parent: &Accumulator, d: &AccDelta) {
+        if d.na == 0 && d.ns == 0 {
+            self.v = parent.v;
+            return;
+        }
+        let n = net();
+        for persp in 0..2 {
+            let w = |(c, p, sq): (u8, u8, u8)| {
+                let f = feature(persp, c as usize, p as usize, sq as usize);
+                &n.ft_w[f * H..f * H + H]
+            };
+            let a0 = w(d.adds[0]);
+            let s0 = w(d.subs[0]);
+            let a1 = if d.na > 1 { Some(w(d.adds[1])) } else { None };
+            let s1 = if d.ns > 1 { Some(w(d.subs[1])) } else { None };
+            update(&mut self.v[persp], &parent.v[persp], a0, s0, a1, s1);
+        }
+    }
+}
+
+/// Compact per-ply NNUE feature delta so accumulator updates can be deferred until static_eval() needs them.
+#[derive(Clone, Copy)]
+pub struct AccDelta {
+    adds: [(u8, u8, u8); 2],
+    subs: [(u8, u8, u8); 2],
+    na: u8,
+    ns: u8,
+}
+
+impl AccDelta {
+    pub const NONE: Self = Self {
+        adds: [(0, 0, 0); 2],
+        subs: [(0, 0, 0); 2],
+        na: 0,
+        ns: 0,
+    };
+
+    #[inline(always)]
+    pub fn from_move(board: &Board, mv: Move) -> Self {
         let us = board.side_to_move();
         let piece = match board.piece_on(mv.from) {
             Some(p) => p,
-            None => {
-                self.v = parent.v;
-                return;
-            }
+            None => return Self::NONE,
         };
-        // (color, piece, square) features to add and to remove
-        let mut adds: [(Color, Piece, Square); 2] = [(us, piece, mv.to); 2];
-        let mut subs: [(Color, Piece, Square); 2] = [(us, piece, mv.from); 2];
+        let u = us as u8;
+        let mut adds = [(u, piece as u8, mv.to as u8); 2];
+        let mut subs = [(u, piece as u8, mv.from as u8); 2];
         let (na, ns);
         if piece == Piece::King && board.colors(us).has(mv.to) {
-            // castling: cozy-chess encodes it as the king capturing its own rook
             let rank = mv.from.rank();
             let short = mv.to.file() > mv.from.file();
             let (kf, rf) = if short {
@@ -215,36 +256,31 @@ impl Accumulator {
             } else {
                 (cozy_chess::File::C, cozy_chess::File::D)
             };
-            subs = [(us, Piece::King, mv.from), (us, Piece::Rook, mv.to)];
-            adds = [(us, Piece::King, Square::new(kf, rank)), (us, Piece::Rook, Square::new(rf, rank))];
+            subs = [(u, Piece::King as u8, mv.from as u8), (u, Piece::Rook as u8, mv.to as u8)];
+            adds = [
+                (u, Piece::King as u8, Square::new(kf, rank) as u8),
+                (u, Piece::Rook as u8, Square::new(rf, rank) as u8),
+            ];
             na = 2;
             ns = 2;
         } else {
-            adds[0] = (us, mv.promotion.unwrap_or(piece), mv.to);
+            adds[0] = (u, mv.promotion.unwrap_or(piece) as u8, mv.to as u8);
             na = 1;
             if let Some(cap) = board.piece_on(mv.to) {
-                subs[1] = (!us, cap, mv.to);
+                subs[1] = ((!us) as u8, cap as u8, mv.to as u8);
                 ns = 2;
             } else if piece == Piece::Pawn && mv.from.file() != mv.to.file() {
-                subs[1] = (!us, Piece::Pawn, Square::new(mv.to.file(), mv.from.rank()));
+                subs[1] = ((!us) as u8, Piece::Pawn as u8, Square::new(mv.to.file(), mv.from.rank()) as u8);
                 ns = 2;
             } else {
                 ns = 1;
             }
         }
-        let n = net();
-        for persp in 0..2 {
-            let w = |(c, p, sq): (Color, Piece, Square)| {
-                let f = feature(persp, c as usize, p as usize, sq as usize);
-                &n.ft_w[f * H..f * H + H]
-            };
-            let a0 = w(adds[0]);
-            let s0 = w(subs[0]);
-            let a1 = if na > 1 { Some(w(adds[1])) } else { None };
-            let s1 = if ns > 1 { Some(w(subs[1])) } else { None };
-            update(&mut self.v[persp], &parent.v[persp], a0, s0, a1, s1);
-        }
+        Self { adds, subs, na, ns }
     }
+}
+
+impl Accumulator {
 
     /// Evaluation from the side to move's point of view, centipawns.
     pub fn evaluate(&self, board: &Board) -> i32 {

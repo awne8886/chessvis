@@ -8,7 +8,8 @@
 // makes: the main slot reports a layout, helpers park by writing their state word (1), searches answer like the fake
 // AggroChess and end early when their slot's stop word reaches their id (as the engine does at its clock checks).
 // opts.mtFail: { start: role (that role's start fails), noPark: true (helpers never park), trap: role (its first think
-// is a fatal error), ignoreStop: role (its searches ignore the stop word) }.
+// is a fatal error), ignoreStop: role (its searches ignore the stop word) }. opts.mtLayout = 2 (2.0.9): the main slot
+// reports Layout v2 and answers the slot-0 'ponder' request (hit, stop, ceiling) through the control words.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -81,12 +82,14 @@ function makeBackground(opts = {}) {
         this.msgs.push('init');
         this.role = m.role; this.slot = m.slot;
         this.options = m.options || null; this.initOptions = m.options || null;   // 2.0.8
-        const L = m.role === 'main' ? { version: 1, maxSlots: 16, ctl: 1024, ctlRows: 6, bootStacks: 65536, bootStack: 65536, tlsArea: 2097152, tlsMax: 131072 } : m.layout;
+        const v2 = opts.mtLayout === 2;                       // 2.0.9: Layout v2 (slot-major control words, slot-0 ponder)
+        const L = m.role === 'main' ? { version: v2 ? 2 : 1, maxSlots: 16, ctl: 1024, ctlRows: v2 ? 16 : 6, bootStacks: 65536, bootStack: 65536, tlsArea: 2097152, tlsMax: 131072 } : m.layout;
         this.ctl = new Int32Array(m.memory.buffer, L.ctl, L.ctlRows * L.maxSlots); this.L = L;
+        this.word = (row, k) => (L.version >= 2 ? k * L.ctlRows + row : row * L.maxSlots + k);
         if (fail.start === m.role) { setTimeout(() => this.emit({ type: 'error', fatal: true, message: 'fake: start failed' }), 1); return; }
         setTimeout(() => {
           this.emit({ type: 'ready', how: 'module', mt: true, role: m.role, slot: m.slot, warmMs: 1, steps: true, interruptible: m.role !== 'helper', layout: L });
-          if (m.role === 'helper' && !fail.noPark) Atomics.store(this.ctl, 2 * L.maxSlots + m.slot, 1);
+          if (m.role === 'helper' && !fail.noPark) Atomics.store(this.ctl, this.word(2, m.slot), 1);
         }, opts.aggroStartMs || 0);
         return;
       }
@@ -105,7 +108,41 @@ function makeBackground(opts = {}) {
         const t = { timer: null, poll: null };
         const end = (stopped) => { clearTimeout(t.timer); clearInterval(t.poll); this.running.delete(m.id); if (!this.dead) answer(stopped); };
         t.timer = setTimeout(() => end(false), ms);
-        if (fail.ignoreStop !== this.role) t.poll = setInterval(() => { if (Atomics.load(this.ctl, this.slot) >= m.id) { this.stopsSeen = (this.stopsSeen || 0) + 1; end(true); } }, 1);
+        if (fail.ignoreStop !== this.role) t.poll = setInterval(() => { if (Atomics.load(this.ctl, this.word(0, this.slot)) >= m.id) { this.stopsSeen = (this.stopsSeen || 0) + 1; end(true); } }, 1);
+        this.running.set(m.id, t);
+        return;
+      }
+      if (m.type === 'ponder') {
+        // 2.0.9 (Layout v2, slot 0): CTL_PONDER = 1 while it ponders; it ends at its stop word (stopped), on a hit (the
+        // flag cleared by background.js: it searches on for the hard limit written, 0 = at once; promoted), or by itself
+        // at its own ceiling m.ms (not promoted)
+        this.msgs.push('ponder');
+        const P = this.word(6, 0), posOf = (x) => CV.replayUci(x.fen || CV.STANDARD_START_FEN, x.moves || []).pos;
+        const b = best(posOf(m)), t0 = Date.now();
+        this.ponders = (this.ponders || 0) + 1;
+        Atomics.store(this.ctl, this.word(7, 0), 0); Atomics.store(this.ctl, this.word(8, 0), 0);
+        Atomics.store(this.ctl, P, 1);
+        this.running = this.running || new Map();
+        const t = { timer: null, poll: null, hit: false };
+        const end = (stopped) => {
+          clearTimeout(t.timer); clearInterval(t.poll); this.running.delete(m.id);
+          const promoted = !stopped && Atomics.load(this.ctl, P) === 0;
+          Atomics.store(this.ctl, P, 0);
+          if (stopped) this.stopsSeen = (this.stopsSeen || 0) + 1;
+          if (promoted) this.promotions = (this.promotions || 0) + 1;
+          if (!this.dead) this.emit({ type: 'bestmove', id: m.id, uci: b, san: b, score: '0', depth: Math.max(1, Math.floor((Date.now() - t0) / 10)), sacrifice: false, stopped, promoted, firstDepth: 1, deep: 0 });
+        };
+        t.timer = setTimeout(() => end(false), m.ms);
+        t.poll = setInterval(() => {
+          if (Atomics.load(this.ctl, this.word(0, 0)) >= m.id) { end(true); return; }
+          if (!t.hit && Atomics.load(this.ctl, P) === 0) {
+            t.hit = true;
+            const hard = Atomics.load(this.ctl, this.word(8, 0));
+            this.hitBudgets = [...(this.hitBudgets || []), hard];
+            clearTimeout(t.timer);
+            t.timer = setTimeout(() => end(false), hard);
+          }
+        }, 1);
         this.running.set(m.id, t);
         return;
       }
@@ -180,7 +217,7 @@ function makeBackground(opts = {}) {
       if (m.type === 'think') {
         (this.thinkOpts = this.thinkOpts || []).push(JSON.stringify(this.options || null));   // 2.0.8
         const ms = m.soft || m.ms;
-        const b = best(posOf(m));
+        const b = opts.aggroAlt ? (sortedLegal(posOf(m))[1] || best(posOf(m))) : best(posOf(m));   // 2.0.9: aggroAlt = not Stockfish's move
         this.thinks = (this.thinks || 0) + 1;
         const t0 = Date.now();
         // opts.aggroInstant (2.0.3): every think ends after 1 ms with a forced mate at depth 8 (a position with nothing more to find)
@@ -249,7 +286,7 @@ function makeBackground(opts = {}) {
     return page;
   }
   // 2.0.6: ponderstats.js (the temporary ponder-stats recorder) when the tree has it, as in manifest.json
-  const files = ['settings.js', 'chessmini.js', 'ponderstats.js', 'background.js'].filter((f) => f !== 'ponderstats.js' || fs.existsSync(path.join(opts.root || ROOT, f)));
+  const files = ['settings.js', 'chessmini.js', 'pgn.js', 'ponderstats.js', 'background.js'].filter((f) => (f !== 'ponderstats.js' && f !== 'pgn.js') || fs.existsSync(path.join(opts.root || ROOT, f)));
   for (const f of files) {
     vm.runInContext(fs.readFileSync(path.join(opts.root || ROOT, f), 'utf8'), ctx, { filename: f });
     if (f === 'settings.js' && opts.setup) vm.runInContext(opts.setup, ctx);     // 2.0.4: constants read at load (CV.LAZY_ENGINES)

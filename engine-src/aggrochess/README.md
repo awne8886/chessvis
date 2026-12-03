@@ -22,7 +22,10 @@ AggroChess is by Rinarto Gibson, GPL-3.0 (`LICENSE`): <https://github.com/PhelRi
 * **ChessVision patch** (since 1.7.9, `engine/aggrochess-4.6.1-chessvision.patch` until 2.0.0): the clock and the stop
   flag are polled every 256 nodes instead of 1024; the exports `think_depth` and `set_tt_mb`;
 * **2.0.2**: the bench export `last_info`; the speed changes described in `docs/REFERENCE.md` (2.0.2 changelog);
-* **2.0.8**: the run-time option exports (`lib.rs` only, below).
+* **2.0.8**: the run-time option exports (`lib.rs` only, below);
+* **2.0.9**: speed changes that keep every search the same in all builds (lazy NNUE accumulator updates, an
+  uninitialised move list), the `push_move` export, and the threaded build's Layout v2 / slot-0 ponder / parallel
+  sub-searches (below, "2.0.9").
 
 ## Run-time options (2.0.8)
 
@@ -132,7 +135,8 @@ search, parked inside wasm (R3); the allocator and std's locks are thread-safe (
 Slot 0 is the main search, slots 1-6 Lazy SMP helpers, slots 7-13 ponder instances (`MAX_SLOTS` = 16). Set-up order:
 
 * slot 0 (the first instance): `mt_layout()` (addresses of the control words, the bootstrap stacks and the TLS area),
-  then `mt_slot_init(0, 0)`; it keeps the static TLS block of the start function and the linker's 16 MiB stack, whose
+  then `mt_slot_init(0, 0)`; it keeps the static TLS block of the start function and the linker's stack (16 MiB; 2 MiB in
+  the threaded build since 2.0.9, `build.rs`), whose
   free part is filled with the high-water pattern `0xA5`;
 * slot k > 0, before any other export: `__stack_pointer = BOOT_STACKS + (k+1) * 64 KiB` (a bootstrap stack in the static
   data), `__wasm_init_tls(TLS_AREA + k * 128 KiB)` (zero memory; the crate's TLS block is 65 912 bytes), then
@@ -216,3 +220,38 @@ With the age bumped by the main search only (once per real search: our move, a h
   three.
 * `hashfull` counts entries of the current age only, so after pondering it shows the ponder work as part of the current
   generation until the next main search.
+
+## 2.0.9
+
+**All three builds.** `nnue.rs` / `search.rs`: the NNUE accumulator of a child position is computed only when it is
+evaluated (the move's feature deltas are recorded on make and applied lazily, walking back to the last computed parent);
+2.0.9 adds a check that the parent's key is still the one the delta was recorded against (`acc_parent`), so a slot reused
+by a null move or a re-search never feeds a stale parent. The move list's arrays are left uninitialised
+(`MaybeUninit`). `lib.rs`: `push_move(len)` plays one UCI move onto the current game with the same bookkeeping as
+`set_position` (sacrifice count, history), so `engine/aggro-mt-worker.js` sends one move instead of the whole game when the
+new position is the last one plus a move (never for fewer than 2 moves: a new game is always a full `set_position`).
+**Identity**: `node tests/bench-engines.js --diff` against 2.0.8 is identical (all 145 steps, answers and `js_now` /
+`js_random` calls) for the plain and the SIMD build; the depth-8 signature and `tests/aggro-options.test.js` are
+unchanged. The deep-mode and Tal's-look thresholds are the options as set (`deep_min_ms`, `tal_look_min_ms`), whatever
+the thread count.
+
+**Threaded build only** (behind `cfg(target_feature = "atomics")`):
+
+* **Layout v2** control words: slot-major, 16 words (one 64-byte cache line) per slot, `word = k * 16 + row`; rows 0 stop,
+  1 run, 2 helper state, 3-5 stack base / size / high-water mark, 6 ponder flag, 7 / 8 ponderhit soft / hard (ms).
+  `mt_layout()` reports `version: 2` and `ctlRows: 16`; JavaScript indexes by version (v1 kept in the tests).
+* **Stacks**: 2 MiB for slot 0 (linker) and for every other slot (`CV.AGGRO_SLOT_STACK_MB` 2); a worker still checks
+  its stack's lowest bytes after every search and reports a fatal error on an overflow.
+* **Helper hand-off**: lock-free, one `JobSlot` per slot owned by whoever the slot's state word says. A helper running a
+  job reads the stop word of the slot that gave it the job (`OWNER`), so a stop of the main search reaches it at once.
+* **Zero-restart ponder on slot 0**: the worker's `ponder` request sets the ponder flag and searches with all helpers.
+  JavaScript ends it by (a) a hit: soft / hard written, flag cleared; the running search goes on with those limits
+  (0 / 0 = answer now) and reports `promoted`; (b) a stop: the stop word, as for any search; (c) nothing: the request's
+  `ms` is the ponder's own ceiling, also when it reached its maximum depth or a mate and waits. A ponder never runs in
+  deep mode, and one that is not promoted leaves `LAST_SCORE` / `LAST_OBJ` (the remembered score that steers the next
+  move's sacrifice appetite) as the last real search left them.
+* **Lazy SMP**: helpers vary their late-move reductions (by thread parity) and aspiration windows (by thread id), and
+  at the end the main search weighs the helpers' moves that reached at least its depth - 2 (a helper's shorter forced
+  mate wins outright). The rescue look, Tal's look's quick filter and the swindle tries are shared out over the
+  helpers; each part is bounded by the search's hard limit and its stop word.
+

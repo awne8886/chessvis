@@ -20,9 +20,9 @@ const WARM_FEN = 'r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq
 const WARM_PRIVATE_MB = 1;          // a ponder instance warms up on a private 1 MB table: the shared one is not touched
 
 // layout (src/mt.rs mt_layout): [version, MAX_SLOTS, CTL address, CTL rows, BOOT_STACKS, BOOT_STACK, TLS_AREA, TLS_MAX]
-const CTL_STOP = 0, CTL_RUN = 1;
+const CTL_STOP = 0, CTL_RUN = 1, CTL_PONDER = 6, CTL_SOFT_MS = 7, CTL_HARD_MS = 8;
 const readLayout = (ptr) => { const a = new Uint32Array(memory.buffer, ptr, 8); return { version: a[0], maxSlots: a[1], ctl: a[2], ctlRows: a[3], bootStacks: a[4], bootStack: a[5], tlsArea: a[6], tlsMax: a[7] }; };
-const word = (row, k) => row * L.maxSlots + k;
+const word = (row, k) => (L && L.version >= 2 ? k * L.ctlRows + row : row * L.maxSlots + k);
 
 function write(s) {
   const b = enc.encode(s);
@@ -53,6 +53,25 @@ function applyOptions(values) {
 }
 const posText = (m) => (m.fen ? m.fen + '|' : '') + (m.moves || []).join(' ');
 
+// Incremental move update when m extends the last position by one move (avoids re-parsing full game history).
+// Never skips set_position when moves.length < 2 so new-game state resets (LAST_SCORE / LAST_OBJ) always run.
+let lastPos = null;
+function applyPos(m) {
+  const fen = m.fen || '';
+  const moves = Array.isArray(m.moves) ? m.moves : [];
+  if (ex.push_move && lastPos && lastPos.fen === fen && moves.length >= 2 && moves.length === lastPos.moves.length + 1) {
+    let same = true;
+    for (let i = 0; i < lastPos.moves.length; i++) if (lastPos.moves[i] !== moves[i]) { same = false; break; }
+    if (same && ex.push_move(write(moves[moves.length - 1])) === 1) {
+      lastPos.moves.push(moves[moves.length - 1]);
+      return 1;
+    }
+  }
+  const ok = ex.set_position(write(posText(m)));
+  lastPos = ok === 1 ? { fen, moves: moves.slice() } : null;
+  return ok;
+}
+
 function positionInfo() {
   const legalText = read(ex.legal_moves());
   const legal = legalText ? legalText.split(' ').map((p) => { const i = p.indexOf(':'); return { uci: p.slice(0, i), san: p.slice(i + 1) }; }) : [];
@@ -68,6 +87,13 @@ function search(id, fn) {
   return { out, stopped };
 }
 
+function readFirstDepth(keepLog, score) {
+  if (role !== 'main' || keepLog || score === 'book') return undefined;
+  if (ex.mt_first_depth) { const d = ex.mt_first_depth(); return d > 0 ? d : undefined; }
+  const l = /info depth (\d+)/.exec(read(ex.mt_info_log()));
+  return l ? +l[1] : undefined;
+}
+
 function init(m) {
   if (started) return;
   started = true;
@@ -77,7 +103,7 @@ function init(m) {
   const t0 = performance.now();
   if (role === 'main') {
     // slot 0: the start function initialised the memory and gave this instance the static TLS block; it stays on the
-    // linker's stack (16 MiB), whose free part mt_slot_init fills with the high-water pattern
+    // linker's stack (2 MiB on atomics), whose free part mt_slot_init fills with the high-water pattern
     L = readLayout(ex.mt_layout());
     ctl = new Int32Array(memory.buffer, L.ctl, L.ctlRows * L.maxSlots);
     ex.mt_slot_init(0, 0);
@@ -90,10 +116,10 @@ function init(m) {
     L = m.layout;
     ctl = new Int32Array(memory.buffer, L.ctl, L.ctlRows * L.maxSlots);
     if (!(slot > 0 && slot < L.maxSlots)) throw new Error('bad slot ' + slot);
-    if (ex.__tls_size.value > L.tlsMax || ex.__tls_align.value > 16) throw new Error('TLS block too large (' + ex.__tls_size.value + ')');
+    if (ex.__tls_size.value > L.tlsMax || ex.__tls_align.value > 64) throw new Error('TLS block too large (' + ex.__tls_size.value + ')');
     ex.__stack_pointer.value = L.bootStacks + (slot + 1) * L.bootStack;
     ex.__wasm_init_tls(L.tlsArea + slot * L.tlsMax);
-    const top = ex.mt_slot_init(slot, Math.max(1, Number(m.stackMb) || 16) * 1048576);
+    const top = ex.mt_slot_init(slot, Math.max(1, Number(m.stackMb) || 2) * 1048576);
     if (!top) throw new Error('no stack for slot ' + slot);
     ex.__stack_pointer.value = top;
     ex.mt_set_role(role === 'helper' ? 1 : 2);
@@ -112,16 +138,17 @@ function init(m) {
   read(ex.think_depth(1, 1000));
   if (role === 'ponder') ex.mt_private_tt(-1); else ex.clear_hash();
   ex.set_position(write(''));
+  lastPos = null;
   postMessage({ type: 'ready', how: 'module', mt: true, role, slot, warmMs: Math.round(performance.now() - t0), steps: true, interruptible: true,
     layout: L, tlsSize: ex.__tls_size.value, optionsSupported: true, options: optionsResult });
 }
 
 function handle(m) {
   if (m.type === 'position') {
-    const ok = ex.set_position(write(posText(m)));
+    const ok = applyPos(m);
     postMessage({ type: 'position', id: m.id, ok: ok === 1, ...positionInfo() });
   } else if (m.type === 'analyze') {
-    ex.set_position(write(posText(m)));
+    applyPos(m);
     const priv = Number(m.privateTt) > 0;              // 2.0.7: a ranking scan on a small private table (CV.AGGRO_MT_SCAN_PRIVATE_MB)
     if (priv) ex.mt_private_tt(Number(m.privateTt));
     let r;
@@ -133,27 +160,50 @@ function handle(m) {
     if (out[0] === 'none') postMessage({ type: 'analysis', id: m.id, none: true, see, book, stopped: r.stopped });
     else postMessage({ type: 'analysis', id: m.id, kind: out[0], value: parseInt(out[1], 10), bestUci: out[2], bestSan: out[3], depth: parseInt(out[4], 10) || 0, see, book, stopped: r.stopped });
   } else if (m.type === 'ponderMove') {
-    ex.set_position(write(posText(m)));
+    applyPos(m);
     postMessage({ type: 'ponderMove', id: m.id, uci: read(ex.ponder_move()).trim() });
   } else if (m.type === 'clear') {
     // main: empties the shared table (it owns it). ponder: only its own per-game state (clear_hash does nothing there)
     ex.clear_hash();
+    lastPos = null;
     if (role !== 'main') ex.set_position(write(''));
     postMessage({ type: 'cleared', id: m.id });
   } else if (m.type === 'options') {
     // 2.0.8: between searches (this worker runs one message at a time)
     postMessage({ type: 'options', id: m.id, ...applyOptions(m.values) });
   } else if (m.type === 'think') {
-    ex.set_position(write(posText(m)));
-    if (role === 'main' && !m.keepLog) ex.mt_info_log();          // the info lines of this search only (firstDepth)
+    applyPos(m);
+    if (role === 'main') {
+      if (ex.mt_set_keep_log) ex.mt_set_keep_log(m.keepLog ? 1 : 0);
+      else if (!m.keepLog) ex.mt_info_log();
+    }
     const r = search(m.id, () => read(m.depth ? ex.think_depth(m.depth, m.ms) : m.soft ? ex.think_clock(m.soft, m.hard) : ex.think(m.ms)).split(' '));
     const out = r.out;
-    // 2.0.7 (ponder stats): the main search's depth at its first info line (how much the table already knew)
-    let firstDepth;
-    if (role === 'main' && !m.keepLog && out[2] !== 'book') { const l = /info depth (\d+)/.exec(read(ex.mt_info_log())); firstDepth = l ? +l[1] : undefined; }
+    const firstDepth = readFirstDepth(m.keepLog, out[2]);
     const deep = out[2] === 'book' ? 0 : ex.get_option(write('deep'));     // 2.0.8: 1 when this search ran in deep mode
     if (out[0] === 'none') postMessage({ type: 'bestmove', id: m.id, uci: null, stopped: r.stopped, deep });
     else postMessage({ type: 'bestmove', id: m.id, uci: out[0], san: out[1], score: out[2], depth: parseInt(out[3], 10) || 0, sacrifice: out[4] === '1', swindle: out[5] === '1', stopped: r.stopped, firstDepth, deep });
+  } else if (m.type === 'ponder') {
+    // Zero-restart ponder on slot 0 (Layout v2): runs with full Lazy SMP helpers while CTL_PONDER = 1;
+    // on ponderhit background.js writes CTL_SOFT_MS / CTL_HARD_MS and clears CTL_PONDER = 0 so this search
+    // continues seamlessly without restarting.
+    applyPos(m);
+    if (role === 'main' && ex.mt_set_keep_log) ex.mt_set_keep_log(m.keepLog ? 1 : 0);
+    Atomics.store(ctl, word(CTL_SOFT_MS, slot), 0);
+    Atomics.store(ctl, word(CTL_HARD_MS, slot), 0);
+    Atomics.store(ctl, word(CTL_PONDER, slot), 1);
+    let r, promoted = false;
+    try {
+      r = search(m.id, () => read(ex.think(m.ms || 60000)).split(' '));
+      promoted = !r.stopped && Atomics.load(ctl, word(CTL_PONDER, slot)) === 0;
+    } finally {
+      Atomics.store(ctl, word(CTL_PONDER, slot), 0);
+    }
+    const out = r.out;
+    const firstDepth = readFirstDepth(m.keepLog, out[2]);
+    const deep = out[2] === 'book' ? 0 : ex.get_option(write('deep'));
+    if (out[0] === 'none') postMessage({ type: 'bestmove', id: m.id, uci: null, stopped: r.stopped, promoted, deep });
+    else postMessage({ type: 'bestmove', id: m.id, uci: out[0], san: out[1], score: out[2], depth: parseInt(out[3], 10) || 0, sacrifice: out[4] === '1', swindle: out[5] === '1', stopped: r.stopped, promoted, firstDepth, deep });
   } else if (m.type === 'config') {
     // 2.0.7, main only, while nothing searches: Lazy SMP threads and the table size (a new size = an empty table)
     const threads = m.threads !== undefined ? ex.set_threads(Number(m.threads) || 1) : undefined;

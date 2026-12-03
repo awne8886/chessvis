@@ -951,4 +951,87 @@ test('2.0.8: engine options on the threaded engine: main and ponder slots get th
   assert.ok(d.options.mainKeyCurrent && d.aggro.mt.active, JSON.stringify(d.options));
 });
 
+test('2.0.9: Layout v2 slot-0 ponder: a hit promotes it for the hit pause and plays its move; a miss stops it; backup slots capped', async () => {
+  const bg = makeBackground({ stepMs: 2, sab: true, wasm: { relaxed: false }, mt: true, mtLayout: 2, cores: 8 });
+  // the most backup ponder slots searching at the same time while slot 0 ponders (8 cores: CV.aggroBackupPonderCap = 3)
+  let maxBackup = 0;
+  const watch = setInterval(() => {
+    const mt = bg.workers.filter((w) => w.kind === 'aggromt');
+    const main = mt.find((w) => w.role === 'main');
+    if (!main || !main.ctl || Atomics.load(main.ctl, main.word(6, 0)) !== 1) return;
+    maxBackup = Math.max(maxBackup, mt.filter((w) => w.role === 'ponder' && w.running && w.running.size > 0).length);
+  }, 1);
+  const res = await aggroGame(bg, { aggroThreads: 4, aggroHashMb: 32, hitSoftMs: 150, ponderWorkers: 7 }, { moves: 7 });
+  clearInterval(watch);
+  assert.ok(res.every((x) => x.uci && !x.error), JSON.stringify(res));
+  const mt = bg.workers.filter((w) => w.kind === 'aggromt');
+  const main = mt.find((w) => w.role === 'main');
+  assert.ok(main.ponders >= 4, 'slot 0 pondered: ' + main.ponders);
+  assert.ok(main.promotions >= 1, 'hits promoted the running ponder: ' + main.promotions);
+  assert.ok(main.hitBudgets.every((ms) => ms === 0 || (ms >= 30 && ms <= 150)), 'the hit budget is the rest of the hit pause (or 0): ' + main.hitBudgets);
+  assert.ok(main.stopsSeen >= 1, 'a miss stopped the slot-0 ponder through its stop word');
+  assert.strictEqual(Atomics.load(main.ctl, main.word(6, 0)), 0, 'CTL_PONDER clear after the game');
+  const hits = res.filter((x) => x.ponderHit);
+  assert.ok(hits.length >= 2, 'ponder hits: ' + JSON.stringify(res));
+  assert.ok(hits.every((x) => !x.topUp), 'no top-up repeats the pause after a slot-0 hit');
+  assert.strictEqual(main.msgs.filter((x) => x === 'think').length, res.filter((x) => !x.ponderHit).length, 'a think only for the moves that were not hits');
+  assert.ok(maxBackup >= 1 && maxBackup <= 3, 'backup ponder slots searching beside slot 0 (8 cores: at most 3): ' + maxBackup);
+  assert.ok(mt.every((w) => !w.terminated), 'no instance terminated');
+  const d = await bg.send({ type: 'aggroDebug' });
+  const m = d.aggro.mt;
+  assert.ok(m.slot0PonderStarts >= 4 && m.slot0PonderHits >= 1 && m.slot0PonderMisses >= 1, JSON.stringify(m));
+  assert.strictEqual(m.slot0PonderTimeouts, 0);
+});
+
+test('2.0.9: a hit pause long enough for deep mode: slot 0 answers at once and the top-up think takes the pause (as in 2.0.8)', async () => {
+  const bg = makeBackground({ stepMs: 2, sab: true, wasm: { relaxed: false }, mt: true, mtLayout: 2, cores: 8 });
+  const res = await aggroGame(bg, { aggroThreads: 4, aggroHashMb: 32, hitSoftMs: 700, aggroOpts: { aggroDeepMinMs: 500 } }, { moves: 4 });
+  assert.ok(res.every((x) => x.uci && !x.error), JSON.stringify(res));
+  const main = bg.workers.find((w) => w.kind === 'aggromt' && w.role === 'main');
+  assert.ok(main.hitBudgets && main.hitBudgets.length >= 1 && main.hitBudgets.every((ms) => ms === 0), 'never promoted into a non-deep search: ' + main.hitBudgets);
+  assert.ok(!main.promotions || main.hitBudgets.length === main.promotions);
+  const d = await bg.send({ type: 'aggroDebug' });
+  assert.ok(d.aggro.mt.slot0PonderDeepHandoffs >= 1 && d.aggro.mt.slot0PonderHits >= 1, JSON.stringify(d.aggro.mt));
+  assert.ok(d.ponder.hitTopUp.started >= 1, 'the top-up think ran: ' + JSON.stringify(d.ponder.hitTopUp));
+});
+
+test('2.0.9: Sound Tal (Stockfish check): off = untouched; skipped while Stockfish starts; a drop over the tolerance plays Stockfish\'s move', async () => {
+  // fake AggroChess plays the second move (sorted), fake Stockfish prefers the first: cp 40 for the side to move both
+  // before and after AggroChess's move, so the drop is 80 cp
+  const bg = makeBackground({ stepMs: 2, aggroAlt: true });
+  const ask = (extra) => bg.send({ type: 'analyze', engine: 'aggro', fen: START, startFen: START, moves: [], ms: 80, ponder: false, ...extra }).then((r) => JSON.parse(JSON.stringify(r)));   // out of the vm's realm
+  const legal = CV.chess.legalMoves(after([])).map((m) => m.uci).sort();
+  const off = await ask({});
+  assert.strictEqual(off.uci, legal[1]);
+  assert.ok(!off.hybrid && !off.hybridOverride, 'no check when it is off');
+  const first = await ask({ aggroHybridCheck: true, aggroHybridToleranceCp: 50, aggroHybridMs: 60 });
+  assert.strictEqual(first.uci, legal[1]);
+  assert.deepStrictEqual(first.hybrid, { skipped: 'stockfish starting' });
+  await sleep(300);
+  const keep = await ask({ aggroHybridCheck: true, aggroHybridToleranceCp: 100, aggroHybridMs: 60 });
+  assert.strictEqual(keep.uci, legal[1], 'an 80 cp drop is within 100');
+  assert.deepStrictEqual(keep.hybrid, { checked: true, dropCp: 80 });
+  const over = await ask({ aggroHybridCheck: true, aggroHybridToleranceCp: 50, aggroHybridMs: 60 });
+  assert.strictEqual(over.uci, legal[0], 'Stockfish\'s move');
+  assert.deepStrictEqual([over.best, over.talUci, over.hybridOverride, over.sacrifice, over.swindle], [legal[0], legal[1], true, false, false]);
+  assert.ok(over.san, 'SAN of the replacement move');
+  assert.deepStrictEqual(over.hybrid, { checked: true, dropCp: 80, tolCp: 50 });
+  // the clock's hard limit leaves no room for the check: the move stands
+  const tight = await ask({ aggroHybridCheck: true, aggroHybridToleranceCp: 50, aggroHybridMs: 100, soft: 60, hard: 120 });
+  assert.strictEqual(tight.uci, legal[1]);
+  assert.deepStrictEqual(tight.hybrid, { skipped: 'no time' });
+  const d = await bg.send({ type: 'aggroDebug' });
+  assert.deepStrictEqual([d.hybrid.checks, d.hybrid.overrides, d.hybrid.skipped['stockfish starting'], d.hybrid.skipped['no time']], [2, 1, 1, 1]);
+});
+
+test('2.0.9: with the Layout v1 engine nothing ponders on slot 0 (the 2.0.8 path)', async () => {
+  const bg = makeBackground({ stepMs: 2, sab: true, wasm: { relaxed: false }, mt: true, cores: 8 });
+  const res = await aggroGame(bg, { aggroThreads: 4, aggroHashMb: 32 }, { moves: 4 });
+  assert.ok(res.every((x) => x.uci && !x.error));
+  const main = bg.workers.find((w) => w.kind === 'aggromt' && w.role === 'main');
+  assert.ok(!main.msgs.includes('ponder'));
+  const d = await bg.send({ type: 'aggroDebug' });
+  assert.strictEqual(d.aggro.mt.slot0PonderStarts, 0);
+});
+
 run();

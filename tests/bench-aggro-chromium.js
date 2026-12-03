@@ -45,39 +45,41 @@ const PAGE = () => {
   };
   window.maxima = () => {
     const out = {};
-    for (const mb of [2048, 1024, 512]) { try { const m = new WebAssembly.Memory({ initial: 330, maximum: mb * 16, shared: true }); out[mb] = !!m.buffer; } catch (e) { out[mb] = String(e.message || e); } }
+    for (const mb of [2048, 1024, 512]) { try { const m = new WebAssembly.Memory({ initial: 128, maximum: mb * 16, shared: true }); out[mb] = !!m.buffer; } catch (e) { out[mb] = String(e.message || e); } }
     return out;
   };
   window.startEngine = async (threads, ponders) => {
     const bytes = new Uint8Array(await (await fetch('/engine/aggrochess-mt-simd.wasm')).arrayBuffer());
     const module = await WebAssembly.compile(bytes);
     let memory = null, maxMb = null;
-    for (const mb of [2048, 1024, 512]) { try { memory = new WebAssembly.Memory({ initial: 330, maximum: mb * 16, shared: true }); maxMb = mb; break; } catch (e) { /* next */ } }
+    for (const mb of [2048, 1024, 512]) { try { memory = new WebAssembly.Memory({ initial: 128, maximum: mb * 16, shared: true }); maxMb = mb; break; } catch (e) { /* next */ } }
     const t0 = performance.now();
     const main = slot(new Worker('/engine/aggro-mt-worker.js'));
     main.worker.postMessage({ type: 'init', module, memory, slot: 0, role: 'main', ttMb: 32, threads });
     const info = await main.ready;
     const L = info.layout;
     const ctl = new Int32Array(memory.buffer, L.ctl, L.ctlRows * L.maxSlots);
+    // control word (row, slot): Layout v2 (2.0.9) is slot-major, one 64-byte line per slot; v1 was row-major
+    const word = (row, k) => (L.version >= 2 ? k * L.ctlRows + row : row * L.maxSlots + k);
     const others = [];
-    for (let i = 0; i < threads - 1; i++) { const h = slot(new Worker('/engine/aggro-mt-worker.js')); h.worker.postMessage({ type: 'init', module, memory, slot: 1 + i, role: 'helper', layout: L, stackMb: 16 }); others.push(h); }
+    for (let i = 0; i < threads - 1; i++) { const h = slot(new Worker('/engine/aggro-mt-worker.js')); h.worker.postMessage({ type: 'init', module, memory, slot: 1 + i, role: 'helper', layout: L, stackMb: 2 }); others.push(h); }
     const pond = [];
-    for (let i = 0; i < ponders; i++) { const h = slot(new Worker('/engine/aggro-mt-worker.js')); h.worker.postMessage({ type: 'init', module, memory, slot: 7 + i, role: 'ponder', layout: L, stackMb: 16 }); pond.push(h); }
+    for (let i = 0; i < ponders; i++) { const h = slot(new Worker('/engine/aggro-mt-worker.js')); h.worker.postMessage({ type: 'init', module, memory, slot: 7 + i, role: 'ponder', layout: L, stackMb: 2 }); pond.push(h); }
     await Promise.all([...others, ...pond].map((h) => h.ready));
-    const parked = () => others.filter((h, i) => Atomics.load(ctl, 2 * L.maxSlots + 1 + i) === 1).length;
+    const parked = () => others.filter((h, i) => Atomics.load(ctl, word(2, 1 + i)) === 1).length;
     while (parked() < others.length) await new Promise((r) => setTimeout(r, 5));
-    window.eng = { main, pond, ctl, L, memory, maxMb, startMs: Math.round(performance.now() - t0), all: [main, ...others, ...pond] };
+    window.eng = { main, pond, ctl, word, L, memory, maxMb, startMs: Math.round(performance.now() - t0), all: [main, ...others, ...pond] };
     return { maxMb, startMs: window.eng.startMs, parked: parked(), memoryMb: memory.buffer.byteLength / 1048576 };
   };
   window.stopEngine = () => { for (const h of window.eng.all) h.worker.terminate(); window.eng = null; };
   window.stopRun = async (who, ms, fen, waitMs) => {
-    const { main, pond, ctl } = window.eng;
+    const { main, pond, ctl, word } = window.eng;
     const h = who === 'main' ? main : pond[0], k = who === 'main' ? 0 : 7;
     const id = h.nextId();
     const p = h.request({ type: 'think', fen, moves: [], ms });
     await new Promise((r) => setTimeout(r, waitMs));
     const t0 = performance.now();
-    Atomics.store(ctl, k, id);
+    Atomics.store(ctl, word(0, k), id);
     const r = await p;
     return { ms: performance.now() - t0, stopped: r.stopped, depth: r.depth };
   };

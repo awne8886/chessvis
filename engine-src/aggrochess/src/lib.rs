@@ -76,6 +76,10 @@ struct Game {
     board: Board,
     /// position hashes from the start of the game up to and including the current position
     history: Vec<u64>,
+    boards: Vec<Board>,
+    mat_hist: Vec<i32>,
+    movers: Vec<Color>,
+    caps: Vec<Option<Square>>,
     book: Book,
     /// plies in the previous set_position (a shorter game = a new game: the remembered score is reset)
     prev_plies: usize,
@@ -88,7 +92,8 @@ fn with_game<R>(f: impl FnOnce(&mut Game) -> R) -> R {
     let g = lock.get_or_insert_with(|| {
         #[cfg(not(target_feature = "atomics"))] search::TT_SIZE_MB.store(32, Ordering::Relaxed); #[cfg(target_feature = "atomics")] crate::mt::game_init();
         let board = Board::default();
-        Game { history: vec![board.hash()], board, book: Book { book: None }, prev_plies: 0 }
+        let mat = sac_material(&board);
+        Game { history: vec![board.hash()], boards: vec![board.clone()], mat_hist: vec![mat], movers: Vec::new(), caps: Vec::new(), board, book: Book { book: None }, prev_plies: 0 }
     });
     f(g)
 }
@@ -183,6 +188,7 @@ pub extern "C" fn set_position(len: u32) -> i32 {
             _ => Board::default(),
         };
         let mut history = vec![board.hash()];
+        let mut boards = vec![board.clone()];
         let mut mat_hist = vec![sac_material(&board)];
         let mut movers = Vec::new();
         let mut caps: Vec<Option<Square>> = Vec::new();
@@ -196,6 +202,7 @@ pub extern "C" fn set_position(len: u32) -> i32 {
                     caps.push(if takes { Some(mv.to) } else { None });
                     board.play_unchecked(mv);
                     history.push(board.hash());
+                    boards.push(board.clone());
                     mat_hist.push(sac_material(&board));
                 }
                 _ => {
@@ -218,7 +225,40 @@ pub extern "C" fn set_position(len: u32) -> i32 {
         g.prev_plies = movers.len();
         g.board = board;
         g.history = history;
+        g.boards = boards;
+        g.mat_hist = mat_hist;
+        g.movers = movers;
+        g.caps = caps;
         ok
+    })
+}
+
+/// Incrementally push one UCI move onto the current game position (avoids replaying the full game from move 1).
+#[no_mangle]
+pub extern "C" fn push_move(len: u32) -> i32 {
+    let input = read_input(len);
+    let tok = input.trim();
+    with_game(|g| match parse_uci_move(&g.board, tok) {
+        Ok(mv) if g.board.is_legal(mv) => {
+            g.movers.push(g.board.side_to_move());
+            let takes = g.board.color_on(mv.to) == Some(!g.board.side_to_move())
+                || (g.board.piece_on(mv.from) == Some(Piece::Pawn) && mv.from.file() != mv.to.file());
+            g.caps.push(if takes { Some(mv.to) } else { None });
+            g.board.play_unchecked(mv);
+            g.history.push(g.board.hash());
+            g.boards.push(g.board.clone());
+            g.mat_hist.push(sac_material(&g.board));
+            let (sacs, last_sac) = count_sacrifices_ex(&g.mat_hist, &g.movers, &g.caps);
+            search::GAME_SACS[0].store(sacs[0], Ordering::Relaxed);
+            search::GAME_SACS[1].store(sacs[1], Ordering::Relaxed);
+            for side in 0..2 {
+                let ago = if last_sac[side] < 0 { 1000 } else { ((g.movers.len() as i64 - last_sac[side]) + 1) / 2 };
+                search::LAST_SAC_AGO[side].store(ago as i32, Ordering::Relaxed);
+            }
+            g.prev_plies = g.movers.len();
+            1
+        }
+        _ => 0,
     })
 }
 
@@ -311,7 +351,7 @@ fn think_limits_floor(soft_ms: u32, hard_ms: u32, depth: Option<i32>, floor_ms: 
                 }
             }
         }
-        LAST_INFO.lock().unwrap().clear();
+        LAST_INFO.lock().unwrap().clear(); #[cfg(target_feature = "atomics")] crate::mt::reset_first_depth();
         let soft = Duration::from_millis(soft_ms.max(floor_ms) as u64);
         let hard = Duration::from_millis(hard_ms.max(floor_ms) as u64);
         let limits = search::Limits { depth, soft: Some(soft), hard: Some(hard), nodes: None, asked: None };

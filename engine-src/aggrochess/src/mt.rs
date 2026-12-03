@@ -1,11 +1,11 @@
-//! ChessVision 2.0.7: the threaded build (`wasm32-unknown-unknown` + atomics, one shared `WebAssembly.Memory`).
-//! Compiled only with `target_feature = "atomics"`, so the single-threaded builds are unchanged byte for byte.
+//! ChessVision 2.0.7 (Layout v2 since 2.0.9): the threaded build (`wasm32-unknown-unknown` + atomics, one shared
+//! `WebAssembly.Memory`). Compiled only with `target_feature = "atomics"`; every crate change for it is behind that cfg.
 //!
 //! Every JavaScript worker that runs AggroChess code is one wasm instance of the same module on the same memory, on a
 //! slot `k` of its own (0 = the main search, then Lazy SMP helpers and ponder instances; JavaScript picks the numbers):
 //!
-//! * **stack**: slot 0 runs on the linker's stack (16 MiB, `build.rs`); slot k > 0 first runs on a small bootstrap stack
-//!   (`BOOT_STACKS[k]`) and moves to a heap stack of its own that `mt_slot_init` allocates;
+//! * **stack**: slot 0 runs on the linker's stack (2 MiB since 2.0.9, `build.rs`); slot k > 0 first runs on a small
+//!   bootstrap stack (`BOOT_STACKS[k]`) and moves to a heap stack of its own that `mt_slot_init` allocates;
 //! * **thread-local storage**: slot 0 gets the static TLS block from the start function (the instance that initialises
 //!   the memory); slot k > 0 uses `TLS_AREA[k]` (zero memory, never reused: an instance of a shared memory is never
 //!   restarted alone);
@@ -23,18 +23,23 @@
 //! JavaScript before any search and park in `helper_main`. The upstream helper loop body in `search_position_inner` is
 //! unchanged; only `std::thread::Builder` is replaced there by `HelperBuilder`, which hands the closure to a parked
 //! helper (or drops it when none is parked: the search never waits for a helper to start), and `join` waits until the
-//! helper reported done.
+//! helper reported done. The hand-off is lock-free (2.0.9): one 64-byte `JobSlot` per slot, owned by whoever the
+//! slot's state word says (main from claimed to ready, the helper from ready to done). 2.0.9 also hands helpers the
+//! rescue look, Tal's look and the swindle reply checks (search.rs); a helper running a job reads the stop word of the
+//! slot that gave it the job (`OWNER`), so a stop reaches those sub-searches without waiting for the main search.
 //!
-//! Stop: each slot has a stop word and a run word in `CTL` (static, in the initial memory, so a JavaScript view made at
-//! start stays valid when the memory grows). JavaScript writes the request id into `run[k]` before a search and the id
-//! to stop into `stop[k]`; `web_clock::poll_stop` ends the search when `stop[k] >= run[k] > 0` (an atomic load per
-//! clock check, no import call).
+//! Control words (`CTL`, static, in the initial memory, so a JavaScript view made at start stays valid when the memory
+//! grows). Layout v2 (2.0.9): slot-major, `CTL_STRIDE` = 16 i32 words = one 64-byte cache line per slot, word
+//! `k * CTL_STRIDE + row` (v1 was row-major, `row * MAX_SLOTS + k`, and put several slots' words on one line). Rows:
+//! stop, run, helper state, stack base / size / high-water mark, and for slot 0's zero-restart ponder: ponder flag,
+//! ponderhit soft and hard limits. Stop: JavaScript writes the request id into `run[k]` before a search and the id to
+//! stop into `stop[k]`; the search ends when `stop[k] >= run[k] > 0` (one relaxed atomic load per clock check).
 
 use crate::search::{self, TranspositionTable};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, UnsafeCell};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Slots: 1 main + up to 6 helpers + up to 7 ponder instances = 14 used.
 pub const MAX_SLOTS: usize = 16;
@@ -45,29 +50,37 @@ pub const TLS_MAX: usize = 128 * 1024;
 /// Fill pattern of the slot stacks (for the high-water mark).
 const PATTERN: u8 = 0xA5;
 
-#[repr(C, align(16))]
+#[repr(C, align(64))]
 struct Area<const N: usize>([u8; N]);
 static mut BOOT_STACKS: Area<{ MAX_SLOTS * BOOT_STACK }> = Area([0; MAX_SLOTS * BOOT_STACK]);
 static mut TLS_AREA: Area<{ MAX_SLOTS * TLS_MAX }> = Area([0; MAX_SLOTS * TLS_MAX]);
 
-/// The shared control words, `CTL[i * MAX_SLOTS + k]`: i = 0 stop, 1 run, 2 helper state, 3 stack base, 4 stack size,
-/// 5 stack high-water mark (bytes, written by `mt_stack_scan`).
+/// Layout v2 control words per slot (slot-major, 16 i32 words = 64 bytes per slot, cache-line isolated):
+///   0 stop, 1 run, 2 helper state, 3 stack base, 4 stack size, 5 stack high-water mark,
+///   6 ponder flag (1 = pondering on slot 0, cleared to 0 on ponderhit),
+///   7 ponderhit soft limit (ms), 8 ponderhit hard limit (ms).
 pub const CTL_STOP: usize = 0;
 pub const CTL_RUN: usize = 1;
 pub const CTL_STATE: usize = 2;
 pub const CTL_STACK_BASE: usize = 3;
 pub const CTL_STACK_SIZE: usize = 4;
 pub const CTL_STACK_HIGH: usize = 5;
-const CTL_ROWS: usize = 6;
-#[allow(clippy::declare_interior_mutable_const)]
-const Z: AtomicI32 = AtomicI32::new(0);
-static CTL: [AtomicI32; CTL_ROWS * MAX_SLOTS] = [Z; CTL_ROWS * MAX_SLOTS];
-#[inline]
-fn ctl(row: usize, k: usize) -> &'static AtomicI32 {
-    &CTL[row * MAX_SLOTS + k]
+pub const CTL_PONDER: usize = 6;
+pub const CTL_SOFT_MS: usize = 7;
+pub const CTL_HARD_MS: usize = 8;
+pub const CTL_STRIDE: usize = 16;
+
+#[repr(C, align(64))]
+struct SlotCtl([AtomicI32; CTL_STRIDE]);
+
+static CTL: [SlotCtl; MAX_SLOTS] = [const { SlotCtl([const { AtomicI32::new(0) }; CTL_STRIDE]) }; MAX_SLOTS];
+
+#[inline(always)]
+pub fn ctl(row: usize, k: usize) -> &'static AtomicI32 {
+    &CTL[k].0[row]
 }
 
-// helper states (CTL row 2; 0 = no helper on that slot)
+// helper states (CTL_STATE; 0 = no helper on that slot)
 const H_PARKED: i32 = 1;
 const H_CLAIMED: i32 = 2;
 const H_READY: i32 = 3;
@@ -83,13 +96,29 @@ pub const ROLE_PONDER: i32 = 2;
 static SLOT: Cell<usize> = Cell::new(0);
 #[thread_local]
 static ROLE: Cell<i32> = Cell::new(ROLE_MAIN);
+/// While a helper runs a job: the slot that handed it the job (its stop word is the one that counts). `usize::MAX` =
+/// none (the instance's own slot).
+#[thread_local]
+static OWNER: Cell<usize> = Cell::new(usize::MAX);
+
+/// The slot whose stop and run words this instance obeys right now: its own, or, inside a helper job, the giver's.
+#[inline(always)]
+fn stop_slot() -> usize {
+    let o = OWNER.get();
+    if o == usize::MAX {
+        SLOT.get()
+    } else {
+        o
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Per-search context
 // ---------------------------------------------------------------------------
 
 /// The per-search values the search reads from globals. Initial values = the statics' initial values in the
-/// single-threaded build (eval.rs, search.rs).
+/// single-threaded build (eval.rs, search.rs). 64-byte aligned to avoid false sharing with hot TLS state.
+#[repr(C, align(64))]
 pub struct SearchCtx {
     pub tal_mode: AtomicBool,
     pub deep: AtomicBool,
@@ -155,8 +184,8 @@ impl<T> Deref for Ctx<T> {
 // Slots
 // ---------------------------------------------------------------------------
 
-/// Addresses JavaScript needs (u32 each): [layout version, MAX_SLOTS, CTL address, CTL rows, BOOT_STACKS, BOOT_STACK,
-/// TLS_AREA, TLS_MAX]. Called on slot 0 only (it runs on the linker stack).
+/// Addresses JavaScript needs (u32 each): [layout version (=2), MAX_SLOTS, CTL address, CTL_STRIDE, BOOT_STACKS,
+/// BOOT_STACK, TLS_AREA, TLS_MAX]. Called on slot 0 only (it runs on the linker stack).
 static mut LAYOUT: [u32; 8] = [0; 8];
 
 #[no_mangle]
@@ -164,10 +193,10 @@ pub extern "C" fn mt_layout() -> *const u32 {
     // SAFETY: written once by the main instance before any other instance exists
     unsafe {
         LAYOUT = [
-            1,
+            2,
             MAX_SLOTS as u32,
             CTL.as_ptr() as u32,
-            CTL_ROWS as u32,
+            CTL_STRIDE as u32,
             std::ptr::addr_of!(BOOT_STACKS) as u32,
             BOOT_STACK as u32,
             std::ptr::addr_of!(TLS_AREA) as u32,
@@ -185,8 +214,6 @@ pub extern "C" fn mt_slot_init(k: u32, stack_bytes: u32) -> u32 {
     let k = (k as usize).min(MAX_SLOTS - 1);
     SLOT.set(k);
     if k == 0 {
-        // the linker stack: [__stack_low? .. top). With --stack-first it starts at address 0; fill from 1 KiB up to
-        // 4 KiB below this frame
         let here = std::hint::black_box(&k) as *const usize as usize;
         let low = 1024usize;
         let high = here.saturating_sub(4096);
@@ -194,8 +221,8 @@ pub extern "C" fn mt_slot_init(k: u32, stack_bytes: u32) -> u32 {
             // SAFETY: memory below the current frame of the linker stack is unused (nothing else runs on this stack)
             unsafe { std::ptr::write_bytes(low as *mut u8, PATTERN, high - low) };
         }
-        ctl(CTL_STACK_BASE, 0).store(low as i32, Ordering::SeqCst);
-        ctl(CTL_STACK_SIZE, 0).store((here - low) as i32, Ordering::SeqCst);
+        ctl(CTL_STACK_BASE, 0).store(low as i32, Ordering::Release);
+        ctl(CTL_STACK_SIZE, 0).store((here - low) as i32, Ordering::Release);
         return 0;
     }
     let size = (stack_bytes as usize).max(256 * 1024) & !15;
@@ -209,8 +236,8 @@ pub extern "C" fn mt_slot_init(k: u32, stack_bytes: u32) -> u32 {
         return 0;
     }
     unsafe { std::ptr::write_bytes(p, PATTERN, size) };
-    ctl(CTL_STACK_BASE, k).store(p as i32, Ordering::SeqCst);
-    ctl(CTL_STACK_SIZE, k).store(size as i32, Ordering::SeqCst);
+    ctl(CTL_STACK_BASE, k).store(p as i32, Ordering::Release);
+    ctl(CTL_STACK_SIZE, k).store(size as i32, Ordering::Release);
     (p as usize + size) as u32
 }
 
@@ -220,17 +247,27 @@ pub extern "C" fn mt_set_role(role: i32) {
     ROLE.set(role);
 }
 
-#[inline]
+#[inline(always)]
 pub fn is_owner() -> bool {
     ROLE.get() == ROLE_MAIN
 }
 
-/// Bytes of slot k's stack ever used (scan for the first byte that is not the pattern), also stored in CTL row 5.
+#[inline(always)]
+pub fn is_helper() -> bool {
+    ROLE.get() == ROLE_HELPER
+}
+
+#[inline(always)]
+pub fn is_ponder_role() -> bool {
+    ROLE.get() == ROLE_PONDER
+}
+
+/// Bytes of slot k's stack ever used (scan for the first byte that is not the pattern), also stored in CTL_STACK_HIGH.
 #[no_mangle]
 pub extern "C" fn mt_stack_scan(k: u32) -> u32 {
     let k = (k as usize).min(MAX_SLOTS - 1);
-    let base = ctl(CTL_STACK_BASE, k).load(Ordering::SeqCst) as u32 as usize;
-    let size = ctl(CTL_STACK_SIZE, k).load(Ordering::SeqCst) as u32 as usize;
+    let base = ctl(CTL_STACK_BASE, k).load(Ordering::Acquire) as u32 as usize;
+    let size = ctl(CTL_STACK_SIZE, k).load(Ordering::Acquire) as u32 as usize;
     if size == 0 {
         return 0;
     }
@@ -240,7 +277,7 @@ pub extern "C" fn mt_stack_scan(k: u32) -> u32 {
         i += 1;
     }
     let used = (size - i) as u32;
-    ctl(CTL_STACK_HIGH, k).store(used as i32, Ordering::SeqCst);
+    ctl(CTL_STACK_HIGH, k).store(used as i32, Ordering::Release);
     used
 }
 
@@ -248,38 +285,78 @@ pub extern "C" fn mt_stack_scan(k: u32) -> u32 {
 #[no_mangle]
 pub extern "C" fn mt_stack_ok() -> i32 {
     let k = SLOT.get();
-    let base = ctl(CTL_STACK_BASE, k).load(Ordering::SeqCst) as u32 as usize;
-    let size = ctl(CTL_STACK_SIZE, k).load(Ordering::SeqCst) as u32 as usize;
+    let base = ctl(CTL_STACK_BASE, k).load(Ordering::Acquire) as u32 as usize;
+    let size = ctl(CTL_STACK_SIZE, k).load(Ordering::Acquire) as u32 as usize;
     if size < 256 {
         return 1;
     }
     (0..256).all(|i| unsafe { std::ptr::read_volatile((base + i) as *const u8) } == PATTERN) as i32
 }
 
-/// The page asked this instance's search to stop (see the module comment).
-#[inline]
+/// Cacheable stop word reference and current run id (hot-path check = 1 relaxed load): this slot's, or inside a
+/// helper job the giver's, so a rescue / Tal's look / swindle sub-search on a helper stops when the page stops the search.
+#[inline(always)]
+pub fn stop_word_and_run() -> (&'static AtomicI32, i32) {
+    let k = stop_slot();
+    (ctl(CTL_STOP, k), ctl(CTL_RUN, k).load(Ordering::Relaxed))
+}
+
+/// The page asked this instance's search (inside a helper job: the giver's search) to stop.
+#[inline(always)]
 pub fn stop_requested() -> bool {
-    let k = SLOT.get();
+    let k = stop_slot();
     let run = ctl(CTL_RUN, k).load(Ordering::Relaxed);
     run > 0 && ctl(CTL_STOP, k).load(Ordering::Relaxed) >= run
 }
 
+/// Zero-restart ponder promotion on slot 0: true while JS holds `CTL_PONDER[slot] == 1`.
+#[inline(always)]
+pub fn is_slot_pondering() -> bool {
+    ctl(CTL_PONDER, SLOT.get()).load(Ordering::Acquire) != 0
+}
+
+/// Wait briefly (up to 5 ms) on `CTL_PONDER[slot]` if a ponder search reached max depth / mate before ponderhit or stop.
+#[inline]
+pub fn wait_ponder_tick() {
+    let a = ctl(CTL_PONDER, SLOT.get());
+    unsafe {
+        core::arch::wasm32::memory_atomic_wait32(a.as_ptr(), 1, 5_000_000);
+    }
+}
+
+/// Read the soft/hard time budget (ms) JS wrote before clearing `CTL_PONDER[slot] = 0` on a ponder hit.
+#[inline(always)]
+pub fn read_ponderhit_limits() -> (i32, i32) {
+    let k = SLOT.get();
+    (
+        ctl(CTL_SOFT_MS, k).load(Ordering::Acquire),
+        ctl(CTL_HARD_MS, k).load(Ordering::Acquire),
+    )
+}
+
 // ---------------------------------------------------------------------------
-// Lazy SMP helpers
+// Lazy SMP helpers (lock-free 64-byte aligned job slots, Acquire/Release, notify(1))
 // ---------------------------------------------------------------------------
 
 struct Job {
     f: Box<dyn FnOnce() + Send>,
     ctx: *const SearchCtx,
+    /// the slot that gave the job (see `OWNER`)
+    owner: usize,
 }
 // SAFETY: ctx points into the main instance's TLS block in the shared memory, valid until the job is joined
 unsafe impl Send for Job {}
 
-#[allow(clippy::declare_interior_mutable_const)]
-const NO_JOB: Mutex<Option<Job>> = Mutex::new(None);
-static JOBS: [Mutex<Option<Job>>; MAX_SLOTS] = [NO_JOB; MAX_SLOTS];
+#[repr(C, align(64))]
+struct JobSlot(UnsafeCell<Option<Job>>);
+// SAFETY: exclusive ownership of slot k is enforced by CTL_STATE transitions:
+//   main owns JOBS[k] during H_CLAIMED -> H_READY (Release)
+//   helper owns JOBS[k] during H_READY (Acquire) -> H_DONE (Release)
+unsafe impl Sync for JobSlot {}
 
-#[inline]
+static JOBS: [JobSlot; MAX_SLOTS] = [const { JobSlot(UnsafeCell::new(None)) }; MAX_SLOTS];
+
+#[inline(always)]
 fn wait_while(a: &AtomicI32, v: i32) {
     // SAFETY: a valid, aligned i32 in the shared memory; never called on a browser's main thread (workers only)
     unsafe {
@@ -287,10 +364,11 @@ fn wait_while(a: &AtomicI32, v: i32) {
     }
 }
 
-#[inline]
+#[inline(always)]
 fn notify(a: &AtomicI32) {
+    // At most 1 waiter per slot (helper waiting on H_READY/H_PARKED, or main waiting on H_DONE)
     unsafe {
-        core::arch::wasm32::memory_atomic_notify(a.as_ptr(), u32::MAX);
+        core::arch::wasm32::memory_atomic_notify(a.as_ptr(), 1);
     }
 }
 
@@ -301,28 +379,31 @@ pub extern "C" fn helper_main(slot: u32) -> u32 {
     SLOT.set(k);
     ROLE.set(ROLE_HELPER);
     let st = ctl(CTL_STATE, k);
-    st.store(H_PARKED, Ordering::SeqCst);
+    st.store(H_PARKED, Ordering::Release);
     notify(st);
     loop {
         loop {
-            let s = st.load(Ordering::SeqCst);
+            let s = st.load(Ordering::Acquire);
             if s == H_READY {
                 break;
             }
             wait_while(st, s);
         }
-        st.store(H_RUNNING, Ordering::SeqCst);
-        let job = JOBS[k].lock().unwrap().take();
+        st.store(H_RUNNING, Ordering::Relaxed);
+        // SAFETY: H_READY (Acquire) synchronizes with main's store into JOBS[k] before Release
+        let job = unsafe { (*JOBS[k].0.get()).take() };
         if let Some(job) = job {
             CUR.set(job.ctx);
+            OWNER.set(job.owner);
             (job.f)();
+            OWNER.set(usize::MAX);
             CUR.set(std::ptr::null());
         }
-        st.store(H_DONE, Ordering::SeqCst);
+        st.store(H_DONE, Ordering::Release);
         notify(st);
         // the main instance sets the state back to parked in `join`
         loop {
-            let s = st.load(Ordering::SeqCst);
+            let s = st.load(Ordering::Acquire);
             if s != H_DONE {
                 break;
             }
@@ -334,7 +415,9 @@ pub extern "C" fn helper_main(slot: u32) -> u32 {
 /// Parked helpers right now (debug info).
 #[no_mangle]
 pub extern "C" fn mt_helpers_parked() -> u32 {
-    (1..MAX_SLOTS).filter(|&k| ctl(CTL_STATE, k).load(Ordering::SeqCst) == H_PARKED).count() as u32
+    (1..MAX_SLOTS)
+        .filter(|&k| ctl(CTL_STATE, k).load(Ordering::Acquire) == H_PARKED)
+        .count() as u32
 }
 
 /// Replaces `std::thread::Builder` in `search_position_inner` (threaded build only).
@@ -352,9 +435,19 @@ impl HelperBuilder {
     pub fn spawn<F: FnOnce() + Send + 'static>(self, f: F) -> std::io::Result<HelperHandle> {
         for k in 1..MAX_SLOTS {
             let st = ctl(CTL_STATE, k);
-            if st.compare_exchange(H_PARKED, H_CLAIMED, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-                *JOBS[k].lock().unwrap() = Some(Job { f: Box::new(f), ctx: self.ctx });
-                st.store(H_READY, Ordering::SeqCst);
+            if st
+                .compare_exchange(H_PARKED, H_CLAIMED, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                // SAFETY: exclusive ownership granted by H_PARKED -> H_CLAIMED transition
+                unsafe {
+                    *JOBS[k].0.get() = Some(Job {
+                        f: Box::new(f),
+                        ctx: self.ctx,
+                        owner: stop_slot(),
+                    });
+                }
+                st.store(H_READY, Ordering::Release);
                 notify(st);
                 HELPERS_USED.set(HELPERS_USED.get() + 1);
                 return Ok(HelperHandle(Some(k)));
@@ -372,13 +465,13 @@ impl HelperHandle {
         if let Some(k) = self.0 {
             let st = ctl(CTL_STATE, k);
             loop {
-                let s = st.load(Ordering::SeqCst);
+                let s = st.load(Ordering::Acquire);
                 if s == H_DONE {
                     break;
                 }
                 wait_while(st, s);
             }
-            st.store(H_PARKED, Ordering::SeqCst);
+            st.store(H_PARKED, Ordering::Release);
             notify(st);
         }
         Ok(())
@@ -482,17 +575,58 @@ pub extern "C" fn mt_memory_bytes() -> u32 {
 }
 
 // ---------------------------------------------------------------------------
-// Benchmarks: every `info depth` line of this instance's searches (time to depth), not only the last one
+// Info logging & zero-allocation firstDepth tracking
 // ---------------------------------------------------------------------------
 
 #[thread_local]
 static INFO_LOG: RefCell<String> = RefCell::new(String::new());
+#[thread_local]
+static FIRST_DEPTH: Cell<i32> = Cell::new(0);
+#[thread_local]
+static KEEP_LOG: Cell<bool> = Cell::new(true);
+
+#[inline]
+pub fn reset_first_depth() {
+    FIRST_DEPTH.set(0);
+}
+
+#[no_mangle]
+pub extern "C" fn mt_set_keep_log(on: i32) {
+    KEEP_LOG.set(on != 0);
+    FIRST_DEPTH.set(0);
+    if on == 0 {
+        INFO_LOG.borrow_mut().clear();
+    }
+}
+
+/// First completed iteration depth of the latest search (0 if none), replacing INFO_LOG parsing on normal moves.
+#[no_mangle]
+pub extern "C" fn mt_first_depth() -> i32 {
+    FIRST_DEPTH.get()
+}
 
 pub fn log_info(s: &str) {
-    let mut l = INFO_LOG.borrow_mut();
-    if l.len() < 60_000 {
-        l.push_str(s);
-        l.push('\n');
+    if FIRST_DEPTH.get() == 0 {
+        if let Some(rest) = s.strip_prefix("info depth ") {
+            let mut d: i32 = 0;
+            for &b in rest.as_bytes() {
+                if b.is_ascii_digit() {
+                    d = d.saturating_mul(10).saturating_add((b - b'0') as i32);
+                } else {
+                    break;
+                }
+            }
+            if d > 0 {
+                FIRST_DEPTH.set(d);
+            }
+        }
+    }
+    if KEEP_LOG.get() {
+        let mut l = INFO_LOG.borrow_mut();
+        if l.len() < 60_000 {
+            l.push_str(s);
+            l.push('\n');
+        }
     }
 }
 

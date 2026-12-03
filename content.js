@@ -533,6 +533,10 @@
       aggroThreads: cfg.engine === 'aggro' ? cfg.aggroThreads : undefined,      // 2.0.7: Lazy SMP threads of the main AggroChess search
       aggroHashMb: cfg.engine === 'aggro' ? cfg.aggroHashMb : undefined,        // 2.0.7: its hash table (the shared one with shared pondering)
       aggroOpts: cfg.engine === 'aggro' ? aggroOpts() : undefined,             // 2.0.8: engine options (presets, tuning, developer knobs)
+      // 2.0.9: opt-in Hybrid "Sound Tal": a quick Stockfish check of AggroChess's move (full searches only, never quick looks)
+      aggroHybridCheck: cfg.engine === 'aggro' && !quick && !!cfg.aggroHybridCheck,
+      aggroHybridToleranceCp: cfg.engine === 'aggro' ? cfg.aggroHybridToleranceCp : undefined,
+      aggroHybridMs: cfg.engine === 'aggro' ? cfg.aggroHybridMs : undefined,
       imperfection: !quick && cfg.engine === 'stockfish' && hum() ? cfg.imperfection : 0,
       sfMaxMs: p.sfCap,
       sfSearchMode: quick ? 'depth' : (p.searchMode || cfg.sfSearchMode), softMs: quick ? 0 : (softMs || 0), uciClock: quick ? undefined : p.uciClock, spentMs: quick ? 0 : (p.spentMs || 0),
@@ -620,6 +624,7 @@
           if (CV.human.classify(parsed, byUci(res.best), ctx, cfg, legal.length)) res = { ...res, uci: res.best };
         }
         uci = res && res.uci;
+        if (res && res.hybridOverride) log('Sound Tal: Stockfish move', res.uci, 'instead of', res.talUci, '(' + res.hybrid.dropCp + ' cp better)');
         sacrifice = !!(res && res.sacrifice);
         ponderHit = !!(res && res.ponderHit);
         topUp = ponderHit && res.topUp && !category ? res.topUp : null;     // 2.0.2: uci is provisional, the final move comes before the click

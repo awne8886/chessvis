@@ -140,13 +140,13 @@ test('2.0.7: when the threaded AggroChess is wanted; CV.AGGRO_MT = false never',
   assert.strictEqual(CV.aggroMtWanted({ ...base, threads: 4, sabOk: false }), false, 'no SharedArrayBuffer');
   assert.strictEqual(CV.aggroMtWanted({ ...base, threads: 4, failed: true }), false, 'failed once: never again');
   assert.strictEqual(CV.aggroMtWanted({ ...base, threads: 4, mtOn: false }), false, 'CV.AGGRO_MT = false');
-  assert.deepStrictEqual([CV.AGGRO_MT, CV.AGGRO_SLOT_STACK_MB, CV.AGGRO_MT_HELPER_SLOT0, CV.AGGRO_MT_PONDER_SLOT0], [true, 16, 1, 7]);
+  assert.deepStrictEqual([CV.AGGRO_MT, CV.AGGRO_SLOT_STACK_MB, CV.AGGRO_MT_HELPER_SLOT0, CV.AGGRO_MT_PONDER_SLOT0], [true, 2, 1, 7]);
 });
 
 test('2.0.7: the memory import of a wasm binary (shared, initial, maximum) is read from its import section', () => {
   const fs = require('fs'), path = require('path');
   const mt = CV.wasmMemoryImport(fs.readFileSync(path.join(__dirname, '..', 'engine', 'aggrochess-mt-simd.wasm')));
-  assert.deepStrictEqual(mt, { initial: 330, maximum: 32768, shared: true });
+  assert.deepStrictEqual(mt, { initial: 106, maximum: 32768, shared: true });
   assert.strictEqual(CV.wasmMemoryImport(fs.readFileSync(path.join(__dirname, '..', 'engine', 'aggrochess-simd.wasm'))), null, 'the 2.0.6 build exports its memory');
   // a hand-made module: imports a function first, then (memory 2 10 shared)
   const mod = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 2, 0x11, 2, 1, 0x65, 1, 0x66, 0, 0, 1, 0x65, 3, 0x6d, 0x65, 0x6d, 2, 3, 2, 10]);
@@ -158,20 +158,21 @@ test('2.0.7: the memory import of a wasm binary (shared, initial, maximum) is re
 
 test('2.0.7: the shared-memory plan picks the largest maximum that fits; the hash is capped by it', () => {
   const small = CV.aggroMtMemoryPlan({ hashMb: 32, helpers: 3, ponders: 0 });
-  assert.strictEqual(small.needMb, 40 + 32 + 80 + 3 * 19);
+  assert.strictEqual(small.needMb, 26 + 32 + 80 + 3 * 5);
   assert.deepStrictEqual(small.candidatesMb, [2048, 1024, 512]);
   assert.strictEqual(small.maxMb, 2048);
   const big = CV.aggroMtMemoryPlan({ hashMb: 256, helpers: 6, ponders: 7 });
-  assert.strictEqual(big.needMb, 40 + 256 + 80 + 6 * 19 + 7 * 99);
-  assert.deepStrictEqual(big.candidatesMb, [2048], 'only 2 GiB fits 6 helpers and 7 ponder instances with 256 MB');
-  assert.strictEqual(CV.aggroMtMemoryPlan({ hashMb: 256, helpers: 6, ponders: 7, moduleMaxMb: 1024 }).maxMb, null, 'capped by the module');
+  assert.strictEqual(big.needMb, 26 + 256 + 80 + 6 * 5 + 7 * 85);
+  assert.deepStrictEqual(big.candidatesMb, [2048, 1024], '2 GiB and 1 GiB both fit 6 helpers and 7 ponder instances with 256 MB');
+  assert.strictEqual(CV.aggroMtMemoryPlan({ hashMb: 256, helpers: 6, ponders: 7, moduleMaxMb: 512 }).maxMb, null, 'capped by the module');
   assert.deepStrictEqual(CV.aggroMtMemoryPlan({ hashMb: 32, helpers: 0, ponders: 0, candidatesMb: [100, 300] }).candidatesMb, [300]);
   assert.strictEqual(CV.aggroHashCap(2048, { helpers: 6, ponders: 7 }), 256);
-  // everything else of 6 helpers + 7 ponder instances takes 927 MiB: 1 GiB leaves 97, i.e. 96 MB
-  assert.strictEqual(CV.aggroHashCap(1024, { helpers: 6, ponders: 7 }), 96);
+  // everything else of 6 helpers + 7 ponder instances takes 731 MiB: 1 GiB leaves 293 (capped at 256), 800 leaves 69 -> 64
+  assert.strictEqual(CV.aggroHashCap(1024, { helpers: 6, ponders: 7 }), 256);
+  assert.strictEqual(CV.aggroHashCap(800, { helpers: 6, ponders: 7 }), 64);
   assert.strictEqual(CV.aggroHashCap(512, { helpers: 3, ponders: 0 }), 256, 'at most the limit');
-  assert.strictEqual(CV.aggroHashCap(400, { helpers: 3, ponders: 0 }), 208, '400 - 177 = 223: the multiple of 16 below');
-  assert.strictEqual(CV.aggroHashCap(150, { helpers: 3, ponders: 0 }), 16, 'nothing left: the smallest');
+  assert.strictEqual(CV.aggroHashCap(300, { helpers: 3, ponders: 0 }), 176, '300 - 121 = 179: the multiple of 16 below');
+  assert.strictEqual(CV.aggroHashCap(100, { helpers: 3, ponders: 0 }), 16, 'nothing left: the smallest');
 });
 
 // ---- 2.0.8: engine options and presets ----
@@ -253,6 +254,43 @@ test('2.0.8: aggroEngineOptions: nothing at the defaults, the engine names other
   assert.notStrictEqual(d.key, 'default');
   assert.deepStrictEqual(CV.aggroEngineOptions({ aggroDeepMinMs: 'junk' }), { values: null, key: 'default' }, 'unusable values are ignored');
   assert.strictEqual(CV.aggroEngineOptions({ aggroDeepMinMs: 99999 }).values.deep_min_ms, 10000, 'clamped');
+});
+
+const UA_ANDROID = 'Mozilla/5.0 (Android 14; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0';
+const UA_DESKTOP = 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0';
+
+test('2.0.9: Sound Tal (Stockfish check) settings: off by default, sanitized, exported and imported', () => {
+  assert.deepStrictEqual([CV.DEFAULTS.aggroHybridCheck, CV.DEFAULTS.aggroHybridToleranceCp, CV.DEFAULTS.aggroHybridMs], [false, 180, 100]);
+  assert.deepStrictEqual(CV.LIMITS.aggroHybridToleranceCp, [50, 500, 10]);
+  assert.deepStrictEqual(CV.LIMITS.aggroHybridMs, [30, 300, 10]);
+  assert.deepStrictEqual(CV.sanitize({ aggroHybridCheck: 1, aggroHybridToleranceCp: 999, aggroHybridMs: 5 }), { aggroHybridCheck: true, aggroHybridToleranceCp: 500, aggroHybridMs: 30 });
+  assert.deepStrictEqual(CV.sanitize({ aggroHybridToleranceCp: 184, aggroHybridMs: 'x' }), { aggroHybridToleranceCp: 180 });
+  const r = CV.importSettings(CV.exportSettings({ ...CV.DEFAULTS, aggroHybridCheck: true, aggroHybridToleranceCp: 250, aggroHybridMs: 200 }));
+  assert.ok(r.ok && r.values.aggroHybridCheck === true && r.values.aggroHybridToleranceCp === 250 && r.values.aggroHybridMs === 200);
+});
+
+test('2.0.9: device recommendations (Android, threads, hash, backup ponder cap); the defaults do not change', () => {
+  assert.strictEqual(CV.isAndroid(UA_ANDROID), true);
+  assert.strictEqual(CV.isAndroid(UA_DESKTOP), false);
+  assert.strictEqual(CV.isAndroid(''), false);
+  assert.strictEqual(CV.recommendedThreads(8, UA_DESKTOP), 7);
+  assert.strictEqual(CV.recommendedThreads(16, UA_DESKTOP), 7, 'LIMITS.aggroThreads');
+  assert.strictEqual(CV.recommendedThreads(8, UA_ANDROID), 4);
+  assert.strictEqual(CV.recommendedThreads(4, UA_ANDROID), 3, 'cores - 1');
+  assert.strictEqual(CV.recommendedThreads(1, UA_DESKTOP), 1);
+  assert.strictEqual(CV.recommendedThreads(undefined, UA_DESKTOP), 1, 'unknown CPU count');
+  assert.strictEqual(CV.recommendedHashMb(UA_DESKTOP), 128);
+  assert.strictEqual(CV.recommendedHashMb(UA_ANDROID), 64);
+  assert.strictEqual(CV.recommendedHashMb(UA_DESKTOP, 100), 96, 'capped by the shared memory, a multiple of 16');
+  assert.strictEqual(CV.recommendedHashMb(UA_DESKTOP, 4), 16, 'never below LIMITS.aggroHashMb');
+  for (const ua of [UA_DESKTOP, UA_ANDROID]) for (const max of [undefined, 40, 100, 1000]) {
+    const mb = CV.recommendedHashMb(ua, max);
+    assert.deepStrictEqual(CV.sanitize({ aggroHashMb: mb }), { aggroHashMb: mb }, 'a valid setting: ' + mb);
+  }
+  assert.deepStrictEqual([2, 4, 6, 8, 16].map((c) => CV.aggroBackupPonderCap(c, 7)), [2, 2, 3, 3, 3]);
+  assert.strictEqual(CV.aggroBackupPonderCap(8, 1), 1, 'never more than asked');
+  assert.strictEqual(CV.aggroBackupPonderCap(8, 0), 1, 'at least 1');
+  assert.deepStrictEqual([CV.DEFAULTS.aggroThreads, CV.DEFAULTS.aggroHashMb], [1, 32], 'the button recommends; the defaults stay');
 });
 
 run();
