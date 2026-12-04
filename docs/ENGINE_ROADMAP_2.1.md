@@ -1,7 +1,8 @@
 # AggroChess / ChessVision engine roadmap (after 2.0.9)
 
 Written 2026-12-04 from a read of the engine sources (`engine-src/aggrochess/src/*`, `engine/*.js`, `background.js`) and
-measurements made for it (§2). The task prompt that carries it out is `docs/OPUS_PROMPT_2.1.0.md`.
+measurements made for it (§2). Only §5 (splitting the code base) has a task prompt so far: `docs/OPUS_PROMPT_2.1.0.md`.
+The rest of this file is a record for later; nothing in it is scheduled.
 
 Elo figures marked *typical* are what such a change usually gives in other open engines (Stockfish, Ethereal, Berserk,
 Stormphrax, Koivisto and similar). They were **not** measured on AggroChess. Figures marked *measured* were measured
@@ -135,7 +136,7 @@ owe most of their strength to this loop.
 
 The ranking is by impact. The **execution order is different** because of dependencies and cost: 0 → (split
 `search.rs`, §5) → 6, 9, 14 (identical speed-ups) → 4, 3, 10, 8, 7 (cheap Elo, each under SPRT) → 5 → 2 → 1 if the owner
-wants it. `docs/OPUS_PROMPT_2.1.0.md` follows that order.
+wants it. `docs/OPUS_PROMPT_2.1.0.md` covers only the split (§5); the other steps have no prompt yet.
 
 ---
 
