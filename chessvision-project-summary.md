@@ -150,6 +150,7 @@ Real chess.com behaviour: clock and name selectors, the result dialog, the brill
 - **Selector fragility:** all page selectors need a self-test mode that reports what matched.
 - **Settings UI:** the panel is getting long; the AggroChess and saving groups could be separate screens.
 
+- **AggroChess engine roadmap (planning only, no code changed):** `docs/ENGINE_ROADMAP_2.1.md` has a measured profile (personality layer 14.8% of time, 31.5 moves generated and scored per node for 11.85 looked at, 86% of cutoffs on the first move, partial iterations discarded on every stop), a ranked list of improvements and the case for splitting `search.rs` / `background.js`. The only task prompt from it is `docs/OPUS_PROMPT_2.1.0.md`: the code-base split alone (Rust engine modules and `background.js` / `content.js` / `settings.js` into smaller files, no behaviour change, version 2.1.0). The speed and strength items are not scheduled.
 - **Stockfish:** swapping ponder and main worker after a hit, SIMD check of the lite wasm. (Done in 2.0.6: `sfHashMb`, and `sfThreads` up to 7 after the owner verified SharedArrayBuffer on Firefox Nightly with the bypass pref.) Pick the ponder worker count from the 2.0.6 recorder's export, then remove the recorder.
 
 ## Rules for the next model
