@@ -9,9 +9,9 @@ const { runner } = require('./_load');
 const { aggro, signature, ROOT } = require('./_aggro-wasm');
 const { test, run } = runner('engine-signature');
 
-// Measured with the unchanged 4.6.1 rebuild (engine-src/aggrochess, tools/build-aggrochess.sh), which answers exactly
+// Re-pinned for the gen2 net (aggro.nnue, 2026-12). Before that: measured with the unchanged 4.6.1 rebuild (engine-src/aggrochess, tools/build-aggrochess.sh), which answers exactly
 // like the 2.0.0 binaries (tests/bench-engines.js --diff). Depth 12: 1 422 083 nodes, see docs/REFERENCE.md.
-const SIG8 = { nodes: 118270, moves: 'e2a6 f3g5(book) e1g1 c1f4 c3b5 e4e5 f8f6 f6g4 f4f5 d4d8' };
+const SIG8 = { nodes: 113247, moves: 'e2a6 f3g5(book) g2g3 c1g5 c3b5 e4e5 e8e6 f6g4 f4f5 d4d8' };
 const BUILDS = ['engine/aggrochess.wasm', 'engine/aggrochess-simd.wasm'];
 
 for (const file of BUILDS) {
