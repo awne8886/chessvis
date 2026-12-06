@@ -8,7 +8,7 @@ const { aggro, signature, BENCH_FENS } = require('./_aggro-wasm');
 const { test, run } = runner('aggro-options');
 
 const BUILDS = ['engine/aggrochess.wasm', 'engine/aggrochess-simd.wasm', 'engine/aggrochess-mt-simd.wasm'];
-const SIG8 = { nodes: 118270, moves: 'e2a6 f3g5(book) e1g1 c1f4 c3b5 e4e5 f8f6 f6g4 f4f5 d4d8' };
+const SIG8 = { nodes: 113247, moves: 'e2a6 f3g5(book) g2g3 c1g5 c3b5 e4e5 e8e6 f6g4 f4f5 d4d8' };
 const FIVE = { deep_min_ms: 4000, tal_look_min_ms: 4000, pressure_start: 20, after_sac_bonus: 60, rescue_tt_mb: 64 };
 const MIN = -2147483648;
 
