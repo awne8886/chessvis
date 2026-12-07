@@ -6,7 +6,7 @@ It adds a small control panel to the page where you change the engine, depth and
 
 > **Scope.** ChessVision only acts on pages listed in [`allowed-pages.txt`](#allowed-pages). The shipped list contains chess.com's computer-bot pages (`chess.com/play/computer`, `chess.com/game/computer`); everywhere else it stays paused. Please keep it to bot games: do not use it in games against other people, in rated play, or anywhere engine assistance is not allowed.
 
-- Version: 2.0.9
+- Version: 2.0.10
 - Platform: Firefox, Manifest V2
 - Site: the extension loads on `*://*.chess.com/*` and acts only on the pages in `allowed-pages.txt`
 - Permissions: `storage`, `clipboardWrite` (for the Export and Copy debug info buttons), and access to chess.com. No data collection.
@@ -404,7 +404,7 @@ node tests/search-mode.test.js          # sfShouldStop truth table, hard cap, Ag
 node tests/boardstate-signature.test.js # BS.signature for the stable read
 node tests/settings.test.js             # 2.0.0 keys: sanitize, export / import round trip, the 1.8.0 values
 node tests/background-sim.test.js       # the real background.js with fake workers: delay / depth / clock mode, early ponder -> hit, discarded move -> miss, PV seed, deepening passes, late wait, main warm-up
-node tests/engine-signature.test.js     # 2.0.2: both AggroChess builds still search exactly like 4.6.1 (depth-8 bench signature); small budgets; 2.0.6: both threaded Stockfish builds at Threads 1 = the depth-14 signature
+node tests/engine-signature.test.js     # 2.0.2: both AggroChess builds still search exactly like 4.6.1 (depth-8 bench signature; since 2.0.10 the pinned search of the B50 net, 98 702 nodes); small budgets; 2.0.6: both threaded Stockfish builds at Threads 1 = the depth-14 signature
 node tests/notice.test.js               # 2.0.3: every file in engine/ has its sha256 in engine/NOTICE.txt
 node tests/ponder-pool.test.js          # 2.0.2: recycled / interruptible AggroChess ponder workers (fake workers)
 node tests/aggro-worker.test.js         # 2.0.2: engine/aggro-worker.js with the real engine in a vm (queue, floor, stop of a queued request)
@@ -867,6 +867,6 @@ SIMD therefore looks about 15% faster in V8. **Not measured: Firefox, Firefox fo
 
 ## License
 
-GNU General Public License v3.0, see [`LICENSE`](LICENSE). The bundled engines in `engine/` are also GPL-3.0 (see `engine/NOTICE.txt`), which is why the extension's own code uses the same licence.
+GNU General Public License v3.0, see [`LICENSE`](LICENSE). The bundled engines in `engine/` are also GPL-3.0 (see `engine/NOTICE.txt`), which is why the extension's own code uses the same licence. Since 2.0.10 AggroChess's net (`aggro.nnue`, B50) was trained in part on Leela Chess Zero training data (Open Database License v1.0, contents under the Database Contents License v1.0); the credit is in `engine/NOTICE.txt`.
 
 The Stockfish.js 19 WebAssembly files (`stockfish-19-lite-single.js` / `.wasm`, GPL-3.0) are listed with their source and checksums in `engine/NOTICE.txt`; both files come from the npm package `stockfish` 19.0.1 (`bin/`).

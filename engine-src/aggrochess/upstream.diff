@@ -1,5 +1,5 @@
 # Changes in engine-src/aggrochess against AggroChess 4d7692e955b677e7b3f6ec7a457598c2311685fe (tag v4.6.1, https://github.com/PhelRin/AggroChess).
-# src/lib.rs and src/web_clock.rs are new (the web wrapper); the nets are unchanged.
+# src/lib.rs and src/web_clock.rs are new (the web wrapper). aggro-ocb.nnue is upstream's; aggro.nnue is the B50 net (2.0.10, README.md).
 # src/mt.rs (2.0.7) is new too: the threaded build only (cfg(target_feature = "atomics")).
 --- a/src/search.rs
 +++ b/src/search.rs
@@ -2196,3 +2196,4 @@
      }
  
      fn idx(&self, key: u64) -> usize {
+# aggro.nnue DIFFERS from upstream
