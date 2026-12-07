@@ -134,7 +134,7 @@ if [ "$UPSTREAM_DIFF" = "1" ]; then
   git -C "$TMP" init -q && git -C "$TMP" fetch -q --depth 1 "$UPSTREAM_REPO" "$UPSTREAM_COMMIT" && git -C "$TMP" checkout -q FETCH_HEAD
   {
     echo "# Changes in engine-src/aggrochess against AggroChess $UPSTREAM_COMMIT (tag v4.6.1, $UPSTREAM_REPO)."
-    echo "# src/lib.rs and src/web_clock.rs are new (the web wrapper); the nets are unchanged."
+    echo "# src/lib.rs and src/web_clock.rs are new (the web wrapper). aggro-ocb.nnue is upstream's; aggro.nnue is the B50 net (2.0.10, README.md)."
     echo "# src/mt.rs (2.0.7) is new too: the threaded build only (cfg(target_feature = \"atomics\"))."
     for f in search eval nnue book matesearch; do diff -u "$TMP/src/$f.rs" "$CRATE/src/$f.rs" --label "a/src/$f.rs" --label "b/src/$f.rs" || true; done
     for f in aggro.nnue aggro-ocb.nnue; do cmp -s "$TMP/$f" "$CRATE/$f" || echo "# $f DIFFERS from upstream"; done

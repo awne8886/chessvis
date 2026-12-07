@@ -9,7 +9,8 @@ AggroChess is by Rinarto Gibson, GPL-3.0 (`LICENSE`): <https://github.com/PhelRi
 
 | File | Origin |
 | --- | --- |
-| `src/search.rs`, `src/eval.rs`, `src/nnue.rs`, `src/book.rs`, `src/matesearch.rs`, `aggro.nnue`, `aggro-ocb.nnue`, `LICENSE` | AggroChess **v4.6.1**, commit `4d7692e955b677e7b3f6ec7a457598c2311685fe` (tag `v4.6.1`), with the changes listed in `upstream.diff` |
+| `src/search.rs`, `src/eval.rs`, `src/nnue.rs`, `src/book.rs`, `src/matesearch.rs`, `aggro-ocb.nnue`, `LICENSE` | AggroChess **v4.6.1**, commit `4d7692e955b677e7b3f6ec7a457598c2311685fe` (tag `v4.6.1`), with the changes listed in `upstream.diff` |
+| `aggro.nnue` | **B50** (ChessVision 2.0.10), a retrained version of v4.6.1's net in the same format (401,960 bytes). It is the weight-by-weight average 0.5 × gen2 + 0.5 × L1: gen2 is v4.6.1's net trained further on AggroChess self-play, L1 is gen2 trained further on Leela Chess Zero training data. Data behind it: 110,049,336 AggroChess self-play positions + 330,474,198 Leela positions. sha256 `0c13e865d323ab2d92a5a63f5ce67b5d827f1cd62ed52438ec3c9aca357a00a2`. Leela data licence and credit: [`NOTICE_LEELA_DATA.txt`](NOTICE_LEELA_DATA.txt); how it was trained and tested: [`nnue-training/`](../../nnue-training/) |
 | `src/lib.rs`, `src/web_clock.rs`, `Cargo.toml`, `build.rs` | the web wrapper, **reconstructed** for ChessVision 2.0.2 (see below) |
 | `src/mt.rs` | ChessVision 2.0.7: the threaded build's runtime (slots, Lazy SMP helpers, stop words, the shared table's owner) |
 | `Cargo.lock` | AggroChess v4.6.1's lock file (cozy-chess 0.3.4, polyglot-book-rs 0.1.0), package renamed |
@@ -26,6 +27,8 @@ AggroChess is by Rinarto Gibson, GPL-3.0 (`LICENSE`): <https://github.com/PhelRi
 * **2.0.9**: speed changes that keep every search the same in all builds (lazy NNUE accumulator updates, an
   uninitialised move list), the `push_move` export, and the threaded build's Layout v2 / slot-0 ponder / parallel
   sub-searches (below, "2.0.9").
+* **2.0.10**: `aggro.nnue` is the B50 net (table above); no source change. Every search changes with the net (the
+  depth-8 signature is 98 702 nodes, `tests/engine-signature.test.js`).
 
 ## Run-time options (2.0.8)
 
