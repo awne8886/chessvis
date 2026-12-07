@@ -25,8 +25,8 @@ engine/aggrochess-simd.wasm - the same engine built with simd128 (chosen when We
                               against 2.0.8: identical at fake clock steps 0.1 / 0.037 / 0.013 ms; the depth-8 signature
                               unchanged) and src/lib.rs the export push_move (one move onto the current game, used by
                               engine/aggro-mt-worker.js). Compiled-in defaults unchanged.
-                              engine/aggrochess.wasm      sha256 39abc452115283983d39c80a7225fbcd727da65e7cc6f2f40bf16d0a0576fbac
-                              engine/aggrochess-simd.wasm sha256 a63cc585ebd345dcd77b3c2db01a5f3479fc01724d761fe2632ae55c922475d9
+                              engine/aggrochess.wasm      sha256 93d519bb1d36e2c493565e5ef24c5bd83cf9808e2208d90399cf46a25920c917
+                              engine/aggrochess-simd.wasm sha256 e6cb73b18b71254ab19bddf74142d664bb6535bcb61eb6ef3c4a52e1f1395a11
                               (2.0.8: cb2996e3212b3e6bf478ddfac1d10682a25f61f6edb32343266fe648442ddd80,
                                       79efdc42d4d554d544b11cc764e2ac93d021b3eb4922698a03fe6b495220db0e;
                                2.0.7: 7207bed530c6aac1dc2d6b591fe9c899f9978e1f81fc977598a981c073df967a,
@@ -50,7 +50,7 @@ engine/aggrochess-mt-simd.wasm - 2.0.7: the same engine (AggroChess 4.6.1 + the 
                               limit), thread-diverse Lazy SMP with best-thread voting, and the rescue look / Tal's look /
                               swindle tries shared out over the helpers (each bounded by the search's hard limit and its
                               stop word). Details: docs/REFERENCE.md, 2.0.9 changelog.
-                              engine/aggrochess-mt-simd.wasm sha256 860d172bbd6ec44ab2a98348a682ff90de5b5cf90870a161370ff4ca9a66afbd
+                              engine/aggrochess-mt-simd.wasm sha256 53fecfdda8d277007ffd82ea6e7fa2985c58c2967d65863422dd640db895f2d9
                               (2.0.8: 2b9afca450641d9ddbef35d810707f6aab16806c86304f5bf12819daa08fe094; 2.0.7: 1c0878e6e2f2c39c8cc87e4cf0e4501b9381f801a5a3ce27e04b5b59a3a28187)
 
 Test positions (not shipped; tests/fixtures/aggrochess-4.6.1/): famous.epd, puzzles.epd and puzzles_extra.epd from

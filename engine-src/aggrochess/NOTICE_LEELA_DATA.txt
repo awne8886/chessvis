@@ -1,18 +1,17 @@
 NOTICE - Leela Chess Zero training data
 
-Networks trained on converted Leela data in this experiment (L1, L2, L3 and any later
-nets derived from them, files under ~/leela) were trained using positions and evaluations
-from the Leela Chess Zero training data (https://storage.lczero.org/files/training_data/,
-run test91, Sep-Dec 2026).
+engine-src/aggrochess/aggro.nnue is a blend (50% / 50% of the weights) of two networks:
+one trained on AggroChess self-play positions, and one trained on positions and
+evaluations taken from the Leela Chess Zero training data
+(https://storage.lczero.org/files/training_data/, run test91, Sep-Dec 2026).
 
 That data is made available under the Open Database License (ODbL) v1.0:
 http://opendatacommons.org/licenses/odbl/1.0/
 Rights in its individual contents are licensed under the Database Contents License (DbCL) v1.0:
 http://opendatacommons.org/licenses/dbcl/1.0/
 
-If such a net is released, include a credit such as:
-  "This network was trained in part on Leela Chess Zero training data
-   (storage.lczero.org), made available under the Open Database License v1.0."
+Credit: "This network was trained in part on Leela Chess Zero training data
+(storage.lczero.org), made available under the Open Database License v1.0."
 
-If the converted position files themselves are ever shared, they are a derivative database
-and must be offered under ODbL v1.0 as well.
+The converted position files used for training are not part of this repository. If they
+are ever shared, they are a derivative database and must be offered under ODbL v1.0 too.
