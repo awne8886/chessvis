@@ -1,0 +1,2 @@
+aggro.nnue on leela_holdout.bin: n=68446 loss(wdl=0.3)=0.028914 loss_vs_score=0.024229 loss_vs_result=0.073092
+aggro.nnue on gen2b_15.bin: n=75250 loss(wdl=0.3)=0.014622 loss_vs_score=0.005552 loss_vs_result=0.092488

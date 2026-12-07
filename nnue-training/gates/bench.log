@@ -1,0 +1,6 @@
+== g2.sh
+184718 nodes 766464 nps
+== L1.sh
+128417 nodes 665373 nps
+== L2.sh
+192021 nodes 768084 nps

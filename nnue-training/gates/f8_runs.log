@@ -1,0 +1,6 @@
+run1 f8.epd F8 g2.sh d3h7 d3h7 cp325 OK
+run1 f8.epd F8 L1.sh d2b3 d3h7 cp235 FAIL
+run2 f8.epd F8 g2.sh d3h7 d3h7 cp325 OK
+run2 f8.epd F8 L1.sh d2b3 d3h7 cp235 FAIL
+run3 f8.epd F8 g2.sh d3h7 d3h7 cp325 OK
+run3 f8.epd F8 L1.sh d2b3 d3h7 cp235 FAIL

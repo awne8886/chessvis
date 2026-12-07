@@ -1,0 +1,9 @@
+orig  SF2300: 600 games 243/323/34 score 43.3% perf 2253 +/- 28
+orig  SF2500: 600 games 136/433/31 score 25.2% perf 2311 +/- 31
+orig  COMBINED (levels in 20-80%, 1200 games): 2282 +/- 21
+
+B50   SF2300: 600 games 332/239/29 score 57.8% perf 2354 +/- 27
+B50   SF2500: 600 games 213/348/39 score 38.8% perf 2420 +/- 28
+B50   SF2600: 600 games 139/426/35 score 26.1% perf 2419 +/- 30
+B50   COMBINED (levels in 20-80%, 1800 games): 2398 +/- 16
+

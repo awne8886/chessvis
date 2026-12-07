@@ -1,0 +1,6 @@
+run1 f8.epd F8 B75.sh d3h7 d3h7 cp214 OK
+run1 f8.epd F8 B50.sh d3h7 d3h7 cp256 OK
+run2 f8.epd F8 B75.sh d3h7 d3h7 cp214 OK
+run2 f8.epd F8 B50.sh d3h7 d3h7 cp256 OK
+run3 f8.epd F8 B75.sh d3h7 d3h7 cp214 OK
+run3 f8.epd F8 B50.sh d3h7 d3h7 cp256 OK

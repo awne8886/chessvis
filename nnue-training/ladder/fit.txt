@@ -1,0 +1,24 @@
+orig  SF2300: 300 games 113/174/13 score 39.8% perf 2228 +/- 37
+orig  SF2500: 300 games 65/216/19 score 24.8% perf 2308 +/- 45
+orig  SF2600: 100 games 12/84/4 score 14.0% perf 2285 +/- 94 (outside 20-80%)
+orig  SF3000: 100 games 0/98/2 score 1.0% perf 2202 +/- 238 (outside 20-80%)
+orig  COMBINED (levels in 20-80%, 600 games): 2268 +/- 29
+
+gen2  SF2300: 300 games 117/167/16 score 41.7% perf 2242 +/- 39
+gen2  SF2500: 300 games 72/207/21 score 27.5% perf 2332 +/- 45
+gen2  SF2600: 100 games 17/72/11 score 22.5% perf 2385 +/- 77
+gen2  SF3000: 100 games 0/98/2 score 1.0% perf 2202 +/- 238 (outside 20-80%)
+gen2  COMBINED (levels in 20-80%, 700 games): 2301 +/- 28
+
+L1    SF2300: 300 games 164/122/14 score 57.0% perf 2349 +/- 41
+L1    SF2500: 300 games 105/178/17 score 37.8% perf 2414 +/- 37
+L1    SF2600: 100 games 28/61/11 score 33.5% perf 2481 +/- 68
+L1    SF3000: 100 games 1/96/3 score 2.5% perf 2364 +/- 178 (outside 20-80%)
+L1    COMBINED (levels in 20-80%, 700 games): 2396 +/- 26
+
+L3    SF2300: 300 games 132/155/13 score 46.2% perf 2273 +/- 37
+L3    SF2500: 300 games 92/196/12 score 32.7% perf 2374 +/- 39
+L3    SF2600: 100 games 21/76/3 score 22.5% perf 2385 +/- 82
+L3    SF3000: 100 games 1/99/0 score 1.0% perf 2202 +/- 340 (outside 20-80%)
+L3    COMBINED (levels in 20-80%, 700 games): 2333 +/- 26
+
