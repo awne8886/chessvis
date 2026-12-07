@@ -1,0 +1,7 @@
+Phase 4 gates, 2026-12-07. Puzzles: 30 s, Threads 1, 4 searches at a time, gen2/L1/L2 in one pool (epd.log).
+Matches: 500 games vs gen2, 10+0.1, Threads 1, UHO_Lichess_4852_v1 sequential, concurrency 15, no SPRT stop; LLR from llr.py [0,5] normalized.
+net   famous(no F2)  puzzles(+P5)   extra  sac rate          match vs gen2 W/L/D   Elo            LLR    bench nodes
+gen2  11/11          6/6 (+P5 ok)   4/5    98.2% / 99.2%*    -                     -              -      184718
+L1    10/11 (F8)     6/6 (+P5 ok)   2/5    495/500 = 99.0%   296/163/41            +94.7 +/- 29.0 2.11   128417
+L2    11/11          5/6 (P2) +P5ok 2/5    497/500 = 99.4%   232/229/39            +2.1 +/- 29.8  -0.01  192021
+* gen2's sacrifice rate in the L1 and L2 matches respectively.

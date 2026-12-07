@@ -1,0 +1,38 @@
+Leela experiment results, 2026-12-07 (see also ~/leela/gates/RESULTS_phase4.txt, ~/leela/ladder/fit.txt)
+
+F8 alone, 30 s, Threads 1, one search at a time, 3 runs: gen2 d3h7 (Bxh7+) cp325 x3; L1 d2b3 (Nb3) cp235 x3.
+
+net   val loss   train time  famous(no F2)  puzzles(+P5)  extra  sac     vs gen2 W/L/D  Elo           LLR    bench   holdout  gen2b   gen2b vs score
+gen2  -          -           11/11          6/6           4/5    -       -              -             -      184718  0.02510  0.01088 0.00278
+L1    0.017469   79 min      10/11 (F8)     6/6           2/5    99.0%   296/163/41     +94.7 +/-29.0 2.11   128417  0.01965  0.01025 0.00768
+L2    0.016369   181 min     11/11          5/6 (P2)      2/5    99.4%   232/229/39     +2.1 +/-29.8  -0.01  192021  0.02243  0.01001 0.00285
+L3    0.015981   106 min     10/11 (F10)    5/6 (P6)      2/5    98.4%   237/220/43     +11.8 +/-25.8 0.24   163603  0.02110  0.00952 0.00356
+
+Stockfish 16 (Ubuntu 16-1build1, SSE2 build), Threads 1, Hash 16, UCI_LimitStrength; 10+0.1, UHO_Lichess_4852, concurrency 15.
+net   SF2300 (300)       SF2500 (300)       SF2600 (100)       SF3000 (100)   combined (20-80% levels)
+orig  39.8% -> 2228+/-37 24.8% -> 2308+/-45 14.0% (excluded)   1.0% (excl.)   2268 +/- 29 (600 games)
+gen2  41.7% -> 2242+/-39 27.5% -> 2332+/-45 22.5% -> 2385+/-77 1.0% (excl.)   2301 +/- 28 (700 games)
+L1    57.0% -> 2349+/-41 37.8% -> 2414+/-37 33.5% -> 2481+/-68 2.5% (excl.)   2396 +/- 26 (700 games)
+L3    46.2% -> 2273+/-37 32.7% -> 2374+/-39 22.5% -> 2385+/-82 1.0% (excl.)   2333 +/- 26 (700 games)
+
+Calibration test, 2026-12-07 (~/leela/calib, binary ~/leela/bin_scale with OUT_SCALE 43; original binary unchanged)
+evalcmp on data/gen2b_15.bin every 50th: ratio mean|classical|/mean|net| (both <1000): gen2 1.096, L1@67 0.697, L1@43 1.008
+OUT_SCALE = 67*0.697/1.096 = 42.6 -> 43 (common-set check would give 40.3)
+net        famous(no F2)  puzzles   extra  F8 x3            sac    vs gen2 W/L/D  Elo            LLR    bench
+L1 @67     10/11 (F8)     6/6       2/5    Nb3 +235 x3      99.0%  296/163/41     +94.7 +/-29.0  2.11   128417
+L1 @43     10/11 (F10)    5/6 (P2)  1/5    Bxh7+ +275 x3    99.0%  186/282/32     -67.5 +/-28.8  -1.57  139027
+gen2 @67   11/11          6/6       4/5    Bxh7+ +325 x3    -      -              -              -      184718
+
+Blends, 2026-12-07 (trainer blend on float copies, (1-t)*gen2 + t*L1; original binary, OUT_SCALE 67). Nets: ~/leela/nets/B75.nnue, B50.nnue
+net   F8 x3          famous(no F2)  puzzles   extra  bench   sac      match                      Elo             LLR
+gen2  Bxh7+ +325 x3  11/11          6/6       4/5    184718  -        -                          -               -
+L1    Nb3 +235 x3    10/11 (F8)     6/6       2/5    128417  99.0%    vs gen2 500: 296/163/41    +94.7 +/- 29.0  2.11
+B75   Bxh7+ +214 x3  11/11          5/6 (P2)  2/5    150965  -        skipped (fails puzzles)    -               -
+B50   Bxh7+ +256 x3  11/11          6/6       2/5    127544  99.4%    vs gen2 500: 264/197/39    +46.8 +/- 27.8  1.03
+B50                                                          99.4%    vs gen2 1000: 537/400/63   +47.9 +/- 19.9  2.07
+B50                                                          99.7%    vs aggro 1000: 647/290/63  +129.8 +/- 22.2 5.62
+
+Ladder 600 games/level, 2026-12-07 (Stockfish 16 Ubuntu SSE2 build, Threads 1, Hash 16, LimitStrength; 10+0.1; UHO_Lichess_4852; conc. 15), 1.66 h
+orig  SF2300 43.3% 2253+/-28 | SF2500 25.2% 2311+/-31 | combined 2282 +/- 21 (1200 games)
+B50   SF2300 57.8% 2354+/-27 | SF2500 38.8% 2420+/-28 | SF2600 26.1% 2419+/-30 | combined 2398 +/- 16 (1800 games)
+chessvis: branch b50-nnue (from origin/main 7b2f60e), commit b8bec02, NOT pushed. aggro.nnue sha256 0c13e865d323ab2d92a5a63f5ce67b5d827f1cd62ed52438ec3c9aca357a00a2

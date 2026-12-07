@@ -1,0 +1,2 @@
+gen2.nnue on leela_holdout.bin: n=68446 loss(wdl=0.3)=0.025097 loss_vs_score=0.020429 loss_vs_result=0.069237
+gen2.nnue on gen2b_15.bin: n=75250 loss(wdl=0.3)=0.010875 loss_vs_score=0.002783 loss_vs_result=0.086457

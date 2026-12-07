@@ -1,0 +1,81 @@
+famous.epd F1 g2.sh c2c3 c2c3 ? OK
+famous.epd F1 L1.sh c2c3 c2c3 ? OK
+famous.epd F1 L2.sh c2c3 c2c3 ? OK
+famous.epd F2 g2.sh b1c3 c4f7 ? FAIL
+famous.epd F2 L1.sh c4f7 c4f7 ? OK
+famous.epd F2 L2.sh b1c3 c4f7 ? FAIL
+famous.epd F3 g2.sh b2b4 b2b4 ? OK
+famous.epd F3 L1.sh b2b4 b2b4 ? OK
+famous.epd F3 L2.sh b2b4 b2b4 ? OK
+famous.epd F4 g2.sh c3b5 c3b5 cp537 OK
+famous.epd F4 L1.sh c3b5 c3b5 cp795 OK
+famous.epd F4 L2.sh c3b5 c3b5 cp626 OK
+famous.epd F5 g2.sh d1d7 d1d7 cp1084 OK
+famous.epd F5 L1.sh d1d7 d1d7 cp1620 OK
+famous.epd F5 L2.sh d1d7 d1d7 cp1192 OK
+famous.epd F6 g2.sh b6a4 b6a4 cp192 OK
+famous.epd F6 L1.sh b6a4 b6a4 cp312 OK
+famous.epd F6 L2.sh b6a4 b6a4 cp241 OK
+famous.epd F7 g2.sh e1e7 e1e7 cp1016 OK
+famous.epd F7 L1.sh e1e7 e1e7 cp1304 OK
+famous.epd F7 L2.sh e1e7 e1e7 cp1086 OK
+famous.epd F8 g2.sh d3h7 d3h7 cp325 OK
+famous.epd F8 L1.sh d2b3 d3h7 cp235 FAIL
+famous.epd F8 L2.sh d3h7 d3h7 cp346 OK
+famous.epd F9 g2.sh f3f6 f3f6 cp728 OK
+famous.epd F9 L1.sh f3f6 f3f6 cp941 OK
+famous.epd F9 L2.sh f3f6 f3f6 cp726 OK
+famous.epd F10 g2.sh d4d6 d4d6 cp712 OK
+famous.epd F10 L1.sh d4d6 d4d6 cp726 OK
+famous.epd F10 L2.sh d4d6 d4d6 cp445 OK
+famous.epd F11 g2.sh d1d4 d1d4 cp160 OK
+famous.epd F11 L1.sh d1d4 d1d4 cp100 OK
+famous.epd F11 L2.sh d1d4 d1d4 cp192 OK
+famous.epd F12 g2.sh g4e6 g4e6 cp264 OK
+famous.epd F12 L1.sh g4e6 g4e6 cp410 OK
+famous.epd F12 L2.sh g4e6 g4e6 cp349 OK
+puzzles.epd P1 g2.sh g4f6 g4f6 cp542 OK
+puzzles.epd P1 L1.sh g4f6 g4f6 cp758 OK
+puzzles.epd P1 L2.sh g4f6 g4f6 cp584 OK
+puzzles.epd P1b g2.sh d1c2 d1c2 cp522 OK
+puzzles.epd P1b L1.sh d1c2 d1c2 cp699 OK
+puzzles.epd P1b L2.sh d1c2 d1c2 cp533 OK
+puzzles.epd P2 g2.sh f5h3 f5h3 cp218 OK
+puzzles.epd P2 L1.sh f5h3 f5h3 cp427 OK
+puzzles.epd P2 L2.sh a4a3 f5h3 cp152 FAIL
+puzzles.epd P3 g2.sh f3f6 f3f6 cp728 OK
+puzzles.epd P3 L1.sh f3f6 f3f6 cp941 OK
+puzzles.epd P3 L2.sh f3f6 f3f6 cp726 OK
+puzzles.epd P5 g2.sh e2d1 Kmove,notlost cp0 OK
+puzzles.epd P5 L1.sh e2d1 Kmove,notlost cp0 OK
+puzzles.epd P5 L2.sh e2d1 Kmove,notlost cp-50 OK
+puzzles.epd P6 g2.sh d4d6 d4d6 cp712 OK
+puzzles.epd P6 L1.sh d4d6 d4d6 cp726 OK
+puzzles.epd P6 L2.sh d4d6 d4d6 cp445 OK
+puzzles.epd P7 g2.sh c2a4 c2a4 cp180 OK
+puzzles.epd P7 L1.sh c2a4 c2a4 cp180 OK
+puzzles.epd P7 L2.sh c2a4 c2a4 cp180 OK
+puzzles_extra.epd P4 g2.sh f3f4 f3f4 cp422 OK
+puzzles_extra.epd P4 L1.sh f3f4 f3f4 cp558 OK
+puzzles_extra.epd P4 L2.sh f3f4 f3f4 cp433 OK
+puzzles_extra.epd X1 g2.sh c7d8 c7d8 cp130 OK
+puzzles_extra.epd X1 L1.sh d3d4 c7d8 cp-29 FAIL
+puzzles_extra.epd X1 L2.sh c7d7 c7d8 cp-38 FAIL
+puzzles_extra.epd X2 g2.sh b8c6 b8c6 cp-52 OK
+puzzles_extra.epd X2 L1.sh b8c6 b8c6 cp-63 OK
+puzzles_extra.epd X2 L2.sh b8c6 b8c6 cp-66 OK
+puzzles_extra.epd X3 g2.sh h4h1 h4h1 cp-535 OK
+puzzles_extra.epd X3 L1.sh h4b4 h4h1 cp-561 FAIL
+puzzles_extra.epd X3 L2.sh h4b4 h4h1 cp-489 FAIL
+puzzles_extra.epd X4 g2.sh c6c7 f5f6 cp5 FAIL
+puzzles_extra.epd X4 L1.sh c6c7 f5f6 cp44 FAIL
+puzzles_extra.epd X4 L2.sh c6c7 f5f6 cp11 FAIL
+('famous.epd', 'g2.sh') 11/12
+('famous.epd', 'L1.sh') 11/12
+('famous.epd', 'L2.sh') 11/12
+('puzzles.epd', 'g2.sh') 6/6
+('puzzles.epd', 'L1.sh') 6/6
+('puzzles.epd', 'L2.sh') 5/6
+('puzzles_extra.epd', 'g2.sh') 4/5
+('puzzles_extra.epd', 'L1.sh') 2/5
+('puzzles_extra.epd', 'L2.sh') 2/5

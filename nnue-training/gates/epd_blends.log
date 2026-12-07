@@ -1,0 +1,54 @@
+famous.epd F1 B75.sh c2c3 c2c3 ? OK
+famous.epd F1 B50.sh c2c3 c2c3 ? OK
+famous.epd F2 B75.sh c4f7 c4f7 ? OK
+famous.epd F2 B50.sh b1c3 c4f7 ? FAIL
+famous.epd F3 B75.sh b2b4 b2b4 ? OK
+famous.epd F3 B50.sh b2b4 b2b4 ? OK
+famous.epd F4 B75.sh c3b5 c3b5 cp738 OK
+famous.epd F4 B50.sh c3b5 c3b5 cp646 OK
+famous.epd F5 B75.sh d1d7 d1d7 cp1457 OK
+famous.epd F5 B50.sh d1d7 d1d7 cp1364 OK
+famous.epd F6 B75.sh b6a4 b6a4 cp307 OK
+famous.epd F6 B50.sh b6a4 b6a4 cp275 OK
+famous.epd F7 B75.sh e1e7 e1e7 cp1251 OK
+famous.epd F7 B50.sh e1e7 e1e7 cp1118 OK
+famous.epd F8 B75.sh d3h7 d3h7 cp214 OK
+famous.epd F8 B50.sh d3h7 d3h7 cp256 OK
+famous.epd F9 B75.sh f3f6 f3f6 cp831 OK
+famous.epd F9 B50.sh f3f6 f3f6 cp845 OK
+famous.epd F10 B75.sh d4d6 d4d6 cp911 OK
+famous.epd F10 B50.sh d4d6 d4d6 cp512 OK
+famous.epd F11 B75.sh d1d4 d1d4 cp186 OK
+famous.epd F11 B50.sh d1d4 d1d4 cp181 OK
+famous.epd F12 B75.sh g4e6 g4e6 cp410 OK
+famous.epd F12 B50.sh g4e6 g4e6 cp386 OK
+puzzles.epd P1 B75.sh g4f6 g4f6 cp581 OK
+puzzles.epd P1 B50.sh g4f6 g4f6 cp526 OK
+puzzles.epd P1b B75.sh d1c2 d1c2 cp526 OK
+puzzles.epd P1b B50.sh d1c2 d1c2 cp481 OK
+puzzles.epd P2 B75.sh a4a3 f5h3 cp251 FAIL
+puzzles.epd P2 B50.sh f5h3 f5h3 cp345 OK
+puzzles.epd P3 B75.sh f3f6 f3f6 cp831 OK
+puzzles.epd P3 B50.sh f3f6 f3f6 cp763 OK
+puzzles.epd P5 B75.sh e2d1 Kmove,notlost cp-50 OK
+puzzles.epd P5 B50.sh e2d1 Kmove,notlost cp-50 OK
+puzzles.epd P6 B75.sh d4d6 d4d6 cp859 OK
+puzzles.epd P6 B50.sh d4d6 d4d6 cp512 OK
+puzzles.epd P7 B75.sh c2a4 c2a4 cp180 OK
+puzzles.epd P7 B50.sh c2a4 c2a4 cp180 OK
+puzzles_extra.epd P4 B75.sh f3f4 f3f4 cp463 OK
+puzzles_extra.epd P4 B50.sh f3f4 f3f4 cp470 OK
+puzzles_extra.epd X1 B75.sh c7d7 c7d8 cp-38 FAIL
+puzzles_extra.epd X1 B50.sh c7d7 c7d8 cp-38 FAIL
+puzzles_extra.epd X2 B75.sh b8c6 b8c6 cp-68 OK
+puzzles_extra.epd X2 B50.sh b8c6 b8c6 cp-50 OK
+puzzles_extra.epd X3 B75.sh h4b4 h4h1 cp-508 FAIL
+puzzles_extra.epd X3 B50.sh h4b4 h4h1 cp-529 FAIL
+puzzles_extra.epd X4 B75.sh c6c7 f5f6 cp18 FAIL
+puzzles_extra.epd X4 B50.sh c6c7 f5f6 cp33 FAIL
+('famous.epd', 'B75.sh') 12/12
+('famous.epd', 'B50.sh') 11/12
+('puzzles.epd', 'B75.sh') 5/6
+('puzzles.epd', 'B50.sh') 6/6
+('puzzles_extra.epd', 'B75.sh') 2/5
+('puzzles_extra.epd', 'B50.sh') 2/5

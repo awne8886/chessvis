@@ -1,0 +1,75 @@
+  5151682 positions  wdl 0.30  x1  /home/ubuntu/leela/out/test5m.bin
+ 17289995 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b000.bin
+ 15787796 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b001.bin
+ 15820055 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b002.bin
+ 16542884 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b003.bin
+ 13474249 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b004.bin
+ 17774166 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b005.bin
+ 17269025 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b006.bin
+ 15198606 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b007.bin
+ 18066047 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b008.bin
+ 18459082 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b009.bin
+ 17809105 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b010.bin
+ 16754255 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b011.bin
+ 15169541 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b012.bin
+ 12195295 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b013.bin
+ 10462523 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b014.bin
+ 10198806 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b015.bin
+ 10784326 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b016.bin
+ 10034321 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b017.bin
+  9435138 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b018.bin
+  9416052 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b019.bin
+ 10920640 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b020.bin
+ 10388660 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b021.bin
+ 10697845 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b022.bin
+  5374104 positions  wdl 0.30  x1  /home/ubuntu/leela/out/l2_b023.bin
+330474198 positions
+epoch   1  train 0.018762  val 0.018420  200s
+epoch   2  train 0.018417  val 0.018256  397s
+epoch   3  train 0.018293  val 0.018193  588s
+epoch   4  train 0.018213  val 0.018077  778s
+epoch   5  train 0.018152  val 0.018012  967s
+epoch   6  train 0.018101  val 0.017947  1154s
+epoch   7  train 0.018054  val 0.017889  1341s
+epoch   8  train 0.018014  val 0.017871  1528s
+epoch   9  train 0.017977  val 0.017842  1714s
+epoch  10  train 0.017943  val 0.017807  1901s
+epoch  11  train 0.017910  val 0.017807  2087s
+epoch  12  train 0.017877  val 0.017730  2275s
+epoch  13  train 0.017844  val 0.017697  2463s
+epoch  14  train 0.017812  val 0.017686  2651s
+epoch  15  train 0.017781  val 0.017642  2838s
+epoch  16  train 0.017751  val 0.017611  3026s
+epoch  17  train 0.017723  val 0.017564  3214s
+epoch  18  train 0.017696  val 0.017558  3403s
+epoch  19  train 0.017671  val 0.017533  3591s
+epoch  20  train 0.017649  val 0.017513  3781s
+epoch  21  train 0.017629  val 0.017496  3970s
+epoch  22  train 0.017613  val 0.017476  4159s
+epoch  23  train 0.017600  val 0.017477  4349s
+epoch  24  train 0.017591  val 0.017470  4539s
+epoch  25  train 0.017586  val 0.017469  4728s
+	Command being timed: "./trainer/target/release/aggro_trainer train /home/ubuntu/leela/nets/L1.nnue 25 0.001 0.3 gen2.nnue.f32 /home/ubuntu/leela/out/test5m.bin /home/ubuntu/leela/out/l2_b000.bin /home/ubuntu/leela/out/l2_b001.bin /home/ubuntu/leela/out/l2_b002.bin /home/ubuntu/leela/out/l2_b003.bin /home/ubuntu/leela/out/l2_b004.bin /home/ubuntu/leela/out/l2_b005.bin /home/ubuntu/leela/out/l2_b006.bin /home/ubuntu/leela/out/l2_b007.bin /home/ubuntu/leela/out/l2_b008.bin /home/ubuntu/leela/out/l2_b009.bin /home/ubuntu/leela/out/l2_b010.bin /home/ubuntu/leela/out/l2_b011.bin /home/ubuntu/leela/out/l2_b012.bin /home/ubuntu/leela/out/l2_b013.bin /home/ubuntu/leela/out/l2_b014.bin /home/ubuntu/leela/out/l2_b015.bin /home/ubuntu/leela/out/l2_b016.bin /home/ubuntu/leela/out/l2_b017.bin /home/ubuntu/leela/out/l2_b018.bin /home/ubuntu/leela/out/l2_b019.bin /home/ubuntu/leela/out/l2_b020.bin /home/ubuntu/leela/out/l2_b021.bin /home/ubuntu/leela/out/l2_b022.bin /home/ubuntu/leela/out/l2_b023.bin"
+	User time (seconds): 51027.93
+	System time (seconds): 433.97
+	Percent of CPU this job got: 1083%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 1:19:10
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 14542840
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 0
+	Minor (reclaiming a frame) page faults: 6217768
+	Voluntary context switches: 4274948
+	Involuntary context switches: 5437648
+	Swaps: 0
+	File system inputs: 0
+	File system outputs: 59408
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
+L1 EXIT 0
