@@ -73,6 +73,8 @@ async function mtEngine(opts = {}) {
   const ctl = new Int32Array(memory.buffer, layout.ctl, layout.ctlRows * layout.maxSlots);
   const word = (row, k) => (layout.version >= 2 ? k * layout.ctlRows + row : row * layout.maxSlots + k);
   const helpers = [], ponders = [];
+  // 2.0.11: helpers started later than the main worker (background.js starts them on demand)
+  if (opts.helperDelayMs) await new Promise((r) => setTimeout(r, opts.helperDelayMs));
   for (let i = 0; i < nh; i++) {
     const k = CV.AGGRO_MT_HELPER_SLOT0 + i, h = slotHandle(nodeWorker(script), k, 'helper');
     h.worker.postMessage({ type: 'init', module, memory, slot: k, role: 'helper', layout, stackMb });

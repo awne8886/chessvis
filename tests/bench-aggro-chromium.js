@@ -10,6 +10,15 @@
 //   stop    stop word -> answer, a ponder instance and the main search with 3 helpers, think 3000 (ordinary) and 5000
 //           (deep mode), 15 stops each at a random point (median, p95)
 //   nps     nodes per second and depth of think(1000) at 1 and 4 threads (9 middlegame positions, empty table each)
+//   solve   2.0.11: AggroChess's own test positions (tests/fixtures/aggrochess-4.6.1: famous, puzzles, extra; expected
+//           move = the `c3` field) at Threads 1 / 2 / 4 (--threads), a fresh engine per thread count, an empty table
+//           before each search: think_clock(1000, 3000) (defaults) and think(4000) (deep mode: Tal's look, rescue look,
+//           swindle); then X3 alone at think(--x3ms, default 10000) --x3runs times. Reported per thread count: solved,
+//           mean depth, how often the rescue look / Tal's look / swindle ran (info log), the shared memory's size at
+//           the end (= its peak: a wasm memory never shrinks) and the stack high-water marks of the main slot and
+//           the helpers, and the largest overrun of a search's hard limit (overMs). --wasm /path (under the repository,
+//           default /engine/aggrochess-mt-simd.wasm) picks the build; --late-helpers MS starts the helper workers MS
+//           after the main one (background.js starts helpers on demand, e.g. when Threads is raised during a session).
 // The container has 4 cores. Nothing here runs in Firefox.
 'use strict';
 const http = require('http');
@@ -18,6 +27,8 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const args = process.argv.slice(2);
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
+const opt = (name, def) => (args.includes(name) ? args[args.indexOf(name) + 1] : def);
+const WASM = opt('--wasm', '/engine/aggrochess-mt-simd.wasm');
 
 function serve() {
   const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html' };
@@ -48,8 +59,8 @@ const PAGE = () => {
     for (const mb of [2048, 1024, 512]) { try { const m = new WebAssembly.Memory({ initial: 128, maximum: mb * 16, shared: true }); out[mb] = !!m.buffer; } catch (e) { out[mb] = String(e.message || e); } }
     return out;
   };
-  window.startEngine = async (threads, ponders) => {
-    const bytes = new Uint8Array(await (await fetch('/engine/aggrochess-mt-simd.wasm')).arrayBuffer());
+  window.startEngine = async (threads, ponders, wasm, lateMs) => {
+    const bytes = new Uint8Array(await (await fetch(wasm || '/engine/aggrochess-mt-simd.wasm')).arrayBuffer());
     const module = await WebAssembly.compile(bytes);
     let memory = null, maxMb = null;
     for (const mb of [2048, 1024, 512]) { try { memory = new WebAssembly.Memory({ initial: 128, maximum: mb * 16, shared: true }); maxMb = mb; break; } catch (e) { /* next */ } }
@@ -62,6 +73,7 @@ const PAGE = () => {
     // control word (row, slot): Layout v2 (2.0.9) is slot-major, one 64-byte line per slot; v1 was row-major
     const word = (row, k) => (L.version >= 2 ? k * L.ctlRows + row : row * L.maxSlots + k);
     const others = [];
+    if (lateMs) await new Promise((r) => setTimeout(r, lateMs));
     for (let i = 0; i < threads - 1; i++) { const h = slot(new Worker('/engine/aggro-mt-worker.js')); h.worker.postMessage({ type: 'init', module, memory, slot: 1 + i, role: 'helper', layout: L, stackMb: 2 }); others.push(h); }
     const pond = [];
     for (let i = 0; i < ponders; i++) { const h = slot(new Worker('/engine/aggro-mt-worker.js')); h.worker.postMessage({ type: 'init', module, memory, slot: 7 + i, role: 'ponder', layout: L, stackMb: 2 }); pond.push(h); }
@@ -92,6 +104,19 @@ const PAGE = () => {
     const m = / nodes (\d+) nps (\d+)/.exec(st.lastInfo);
     return { depth: r.depth, nps: m ? +m[2] : null };
   };
+  // 2.0.11: one search of a test position (empty table), with what its info log says about the looks
+  window.solveRun = async (fen, req) => {
+    const { main } = window.eng;
+    await main.request({ type: 'clear' });
+    const t0 = performance.now();
+    const r = await main.request({ type: 'think', fen, moves: [], keepLog: true, ...req });
+    const ms = performance.now() - t0;
+    const st = await main.request({ type: 'stats', infoLog: true });
+    const log = st.infoLog || '';
+    return { uci: r.uci, score: r.score, depth: r.depth, deep: r.deep, swindle: r.swindle, ms: Math.round(ms),
+      rescue: /rescue look:/.test(log), tal: /Tal's look:/.test(log), swindleRan: /info string swindle /.test(log) };
+  };
+  window.engStats = async (slots) => (await window.eng.main.request({ type: 'stats', slots }));
 };
 
 const FENS = [
@@ -147,6 +172,41 @@ const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.mi
     }
     await page.evaluate(() => window.stopEngine());
     out.nps = rows; console.table(rows);
+  }
+  if (only === 'solve') {
+    const POS = [];
+    for (const f of ['famous.epd', 'puzzles.epd', 'puzzles_extra.epd']) {
+      for (const l of fs.readFileSync(path.join(__dirname, 'fixtures', 'aggrochess-4.6.1', f), 'utf8').split('\n')) {
+        if (!l.trim()) continue;
+        POS.push({ id: (/ id "([^"]+)"/.exec(l) || [])[1], fen: l.split(' ').slice(0, 4).join(' ') + ' 0 1', want: (/ c3 "([^"]+)"/.exec(l) || [])[1] || null });
+      }
+    }
+    const THREADS = opt('--threads', '1,2,4').split(',').map(Number);
+    const X3MS = +opt('--x3ms', 10000), X3RUNS = +opt('--x3runs', 3);
+    const RUNS = [{ name: 'defaults think_clock(1000,3000)', req: { soft: 1000, hard: 3000, ms: 3000 }, hard: 3000 }, { name: 'classic think(4000)', req: { ms: 4000 }, hard: 4000 }];
+    out.solve = [];
+    for (const t of THREADS) {
+      await page.evaluate(([th, w, late]) => window.startEngine(th, 0, w, late), [Math.max(t, 1), WASM, +opt('--late-helpers', 0)]);
+      for (const run of RUNS) {
+        const rows = [];
+        for (const p of POS) rows.push({ id: p.id, want: p.want, ...(await page.evaluate(([f, req]) => window.solveRun(f, req), [p.fen, run.req])) });
+        const sc = rows.filter((r) => r.want);
+        const row = { build: WASM, threads: t, run: run.name, solved: sc.filter((r) => r.uci === r.want).length + '/' + sc.length,
+          solvedIds: sc.filter((r) => r.uci === r.want).map((r) => r.id).join(' '), depthMean: +(rows.reduce((a, r) => a + r.depth, 0) / rows.length).toFixed(2),
+          rescue: rows.filter((r) => r.rescue).length, tal: rows.filter((r) => r.tal).length, swindle: rows.filter((r) => r.swindleRan).length,
+          overMs: Math.max(...rows.map((r) => r.ms - run.hard)),
+          moves: rows.map((r) => r.id + ':' + r.uci).join(' ') };
+        out.solve.push(row); console.log(JSON.stringify(row));
+      }
+      const x3 = POS.find((p) => p.id === 'X3');
+      const xr = [];
+      for (let i = 0; i < X3RUNS; i++) xr.push(await page.evaluate(([f, req]) => window.solveRun(f, req), [x3.fen, { ms: X3MS }]));
+      const st = await page.evaluate((sl) => window.engStats(sl), Array.from({ length: t }, (_, i) => i));
+      const row = { build: WASM, threads: t, x3OverMs: Math.max(...xr.map((r) => r.ms - X3MS)), x3: xr.map((r) => r.uci + (r.uci === x3.want ? '(ok)' : '') + ' ' + r.score + ' d' + r.depth + (r.rescue ? ' R' : '') + (r.swindleRan ? ' S' : '')).join(', '),
+        memoryMb: st.memoryBytes / 1048576, stacksKb: Object.values(st.stacks).map((b) => Math.round(b / 1024)).join('/') };
+      out.solve.push(row); console.log(JSON.stringify(row));
+      await page.evaluate(() => window.stopEngine());
+    }
   }
   if (args.includes('--json')) console.log(JSON.stringify(out));
   await browser.close(); srv.close();

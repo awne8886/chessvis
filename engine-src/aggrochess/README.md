@@ -1,4 +1,4 @@
-# AggroChess 4.6.1 for the web (ChessVision build source)
+# AggroChess 4.7.0 for the web (ChessVision build source)
 
 The source of `engine/aggrochess.wasm`, `engine/aggrochess-simd.wasm` and (2.0.7) `engine/aggrochess-mt-simd.wasm` (2.0.8: plus the run-time options, below). It is **not** loaded at runtime; it is here so
 the shipped binaries can be rebuilt and changed reproducibly (`tools/build-aggrochess.sh`).
@@ -9,11 +9,11 @@ AggroChess is by Rinarto Gibson, GPL-3.0 (`LICENSE`): <https://github.com/PhelRi
 
 | File | Origin |
 | --- | --- |
-| `src/search.rs`, `src/eval.rs`, `src/nnue.rs`, `src/book.rs`, `src/matesearch.rs`, `aggro-ocb.nnue`, `LICENSE` | AggroChess **v4.6.1**, commit `4d7692e955b677e7b3f6ec7a457598c2311685fe` (tag `v4.6.1`), with the changes listed in `upstream.diff` |
+| `src/search.rs`, `src/eval.rs`, `src/nnue.rs`, `src/book.rs`, `src/matesearch.rs`, `aggro-ocb.nnue`, `LICENSE` | AggroChess **v4.7.0**, commit `84d376adce5b1fc0a3fb3459772b7278a808262d` (tag `v4.7.0`), with the changes listed in `upstream.diff`. Until 2.0.10 the base was **v4.6.1** (`4d7692e955b677e7b3f6ec7a457598c2311685fe`); v4.7.0 changed only `search.rs` (how extra threads are used) and `uci.rs` / the Cargo files (the version): every other file here is byte-identical in both tags (2.0.11, below) |
 | `aggro.nnue` | **B50** (ChessVision 2.0.10), a retrained version of v4.6.1's net in the same format (401,960 bytes). It is the weight-by-weight average 0.5 × gen2 + 0.5 × L1: gen2 is v4.6.1's net trained further on AggroChess self-play, L1 is gen2 trained further on Leela Chess Zero training data. Data behind it: 110,049,336 AggroChess self-play positions + 330,474,198 Leela positions. sha256 `0c13e865d323ab2d92a5a63f5ce67b5d827f1cd62ed52438ec3c9aca357a00a2`. Leela data licence and credit: [`NOTICE_LEELA_DATA.txt`](NOTICE_LEELA_DATA.txt); how it was trained and tested: [`nnue-training/`](../../nnue-training/) |
 | `src/lib.rs`, `src/web_clock.rs`, `Cargo.toml`, `build.rs` | the web wrapper, **reconstructed** for ChessVision 2.0.2 (see below) |
 | `src/mt.rs` | ChessVision 2.0.7: the threaded build's runtime (slots, Lazy SMP helpers, stop words, the shared table's owner) |
-| `Cargo.lock` | AggroChess v4.6.1's lock file (cozy-chess 0.3.4, polyglot-book-rs 0.1.0), package renamed |
+| `Cargo.lock` | AggroChess v4.7.0's lock file (cozy-chess 0.3.4, polyglot-book-rs 0.1.0; the same as v4.6.1's but for the version), package renamed |
 
 `upstream.diff` lists every change against the upstream files (regenerate it with
 `tools/build-aggrochess.sh --upstream-diff`). In short:
@@ -29,6 +29,8 @@ AggroChess is by Rinarto Gibson, GPL-3.0 (`LICENSE`): <https://github.com/PhelRi
   sub-searches (below, "2.0.9").
 * **2.0.10**: `aggro.nnue` is the B50 net (table above); no source change. Every search changes with the net (the
   depth-8 signature is 98 702 nodes, `tests/engine-signature.test.js`).
+* **2.0.11**: the base is AggroChess **v4.7.0**, and the threaded build has 4.7.0's side-by-side looks on its helpers
+  (below, "2.0.11"); the single-threaded builds search exactly as before.
 
 ## Run-time options (2.0.8)
 
@@ -258,3 +260,86 @@ the thread count.
   mate wins outright). The rescue look, Tal's look's quick filter and the swindle tries are shared out over the
   helpers; each part is bounded by the search's hard limit and its stop word.
 
+
+## 2.0.11: AggroChess 4.7.0's side-by-side looks in the threaded build
+
+AggroChess 4.7.0 (`git diff v4.6.1 v4.7.0 -- src/search.rs`: commits `9fd798a`, `f37402b`, `7af9cb4`, `d2cc784`) changes
+only how extra threads are used inside the sacrifice logic; upstream's own commit names ChessVision 2.0.9 as the origin of
+the idea. 2.0.9 already handed helpers the rescue look, Tal's look and the swindle checks, so each 4.7.0 change was first
+compared with what was here (2.0.10's code), and only what was missing or better was ported:
+
+| 4.7.0 change | 2.0.10 | Ported in 2.0.11 |
+| --- | --- | --- |
+| Per-search Tal mode: `Searcher.own_tal`, `tal_mode()`, `sub_search_ex(.., own_tal)` (9fd798a) | **missing**. `SearchCtx` keeps the Tal mode per *instance*, but a helper job uses the context of the search it works for (`CUR`), so the looks of one search running side by side all wrote the same `TAL_MODE` and switched it for each other | `mt::OWN_TAL` (per instance, read by `tal_mode()`; one instance runs one search at a time, so this is upstream's `Searcher` field) and `mt_par::sub_search_own` |
+| `run_parallel`: a pool that runs every job, results in job order (9fd798a) | **partly**: four hand-written cursor loops on `HelperBuilder` (rescue, quick filter, scan, swindle); the calling slot worked too, so no job was lost, but the planned worker count came from Threads, not from the helpers actually parked | one `mt_par::run_par` for the rescue look, the quick filter and the scan: as many side by side as helpers took the job; whatever no helper took runs on the calling slot |
+| Rescue look: the quick pre-pass side by side, `quick x n / ceil(n / workers)` each (9fd798a) | **missing** (one after the other on slot 0) | yes |
+| Rescue look: each look takes its share of the time left, `left / ceil(looks to start / workers)` (f37402b, study X3) | **missing**: a fixed share `remaining / rounds`; looks that found a mate fast left time that went to the swindle step | yes |
+| No swindle after a rescue look that ran on several threads (7af9cb4) | **missing** | yes, when a helper really searched at least one of the rescue moves (with none parked the look runs as on one thread and the swindle may follow, as there) |
+| Rescue tables 64 MB each, up to 256 MB (d2cc784) | `rescue_tt_mb / workers`, at least 8 MB (64 MB in all) | **not taken** (memory, below): unchanged, 32 / 21 / 16 MB at 2 / 3 / 4 |
+| Tal's look's table `LOOK_TT_MB x min(threads, 4)` (d2cc784) | **missing** (16 MB) | **not taken** (memory and stop time, below): 16 MB (`x_looktt`) |
+| Look quick filter side by side, 8 MB each, time scaled by the rounds (9fd798a) | **partly**: side by side, but 4 MB, the one-thread time, shared Tal mode | 8 MB, scaled time, own Tal mode |
+| Quiet-try scan side by side, 4 MB each, `min(scan x workers, 80 ms)` (9fd798a) | **partly**: same sizes and time, shared Tal mode, tries collected in finishing order (ties in a different order from run to run) | own Tal mode, judged in the root moves' order |
+| Tal's look: threads - 1 Lazy SMP helpers per sacrifice into the look's table, start depth `1 + ht % 2`, stopped by `look_stop` and joined (9fd798a) | **partly**: present (`look_handles`), start depth `1 + ht % 3` | start depth `1 + ht % 2`; as many helpers as are parked |
+| `TAL_MODE` off after the parallel filter / scan | the same in effect (the shared context ended false) | explicit, as upstream |
+| `std::thread` with 64 MB stacks; `PARENT_STOP` copied into each thread | already mapped: `HelperBuilder`, 2 MiB slot stacks, `PARENT_STOP` copied, the giver's stop word (`OWNER`) | unchanged |
+| (not in 4.7.0) the swindle's reply checks on helpers | ChessVision 2.0.9 | kept |
+
+**Why the base moved to v4.7.0.** With these changes the engine is 4.7.0's: its threaded behaviour is 4.7.0's (within
+the memory plan and on `crate::mt` instead of `std::thread`), and at one thread 4.6.1 and 4.7.0 search the same, because
+4.7.0 changed nothing that one thread runs. Every other upstream file here (`eval.rs`, `nnue.rs`, `book.rs`,
+`matesearch.rs`, `aggro-ocb.nnue`, `LICENSE`) is byte-identical in both tags. So `upstream.diff` against v4.7.0 shows what
+ChessVision changed and nothing upstream already has, the next upstream port starts from the right tag, and the B50 net's
+matches (run on native AggroChess 4.7.0, 2.0.10) match the engine's base. The cost: 4.7.0's `std::thread` code, which
+the web build cannot use, now shows in `upstream.diff` as replaced hunks of `search.rs` (2.0.10 against v4.6.1: 1293 changed
+lines; 2.0.11 against v4.7.0: 1534; the other files' diffs are unchanged).
+
+**Memory and stop time: d2cc784's table sizes are not taken.** The threaded build's plan (`CV.aggroMtMemoryPlan`)
+counts 80 MiB of look / rescue tables alive at a time per searching instance. Upstream's 256 MB of rescue tables would
+not fit it (or a phone). Within the plan, two sizes were tried and measured against 2.0.10: sharing the plan's full
+80 MiB among the rescue tables (2.0.10: 64), and Tal's look's table growing with its helpers to `16 x min(searches, 4)`
+MB (at most 64, `x_looktt`'s cap; the rescue tables are freed before it is made). Both cost more than they bring:
+
+* **Memory** (Node, the shared memory's size after the 23 solve positions at `think(4000)`, study X3 twice at 10 s and a
+  lost endgame twice at 4 s; the memory never shrinks, so this is the peak; hash 32 MB):
+
+  | Tables | Threads 2 | Threads 4 |
+  | --- | --- | --- |
+  | 2.0.10 (rescue 64 MB in all, look 16) | 260.5 MiB | 306.7 MiB |
+  | rescue 80 in all, look up to 64 | 300.6 | 338.6 |
+  | rescue 80 in all, look 16 | 276.5 | 326.8 |
+  | rescue 64 in all, look up to 64 | 260.5 | 306.5 |
+  | **2.0.11** (rescue 64 in all, look 16) | **260.6** | **306.7** |
+
+  Tables of a new size do not fit the holes the old ones left (the allocator never gives memory back), so 16 MB more
+  of rescue tables raised the peak by 16-40 MiB.
+* **Stop time**: a table is zeroed when it is made, and that cannot be interrupted. With the look table growing to
+  64 MB, a stop during a 5 s deep search on main + 3 helpers took a median 8.3-9.0 ms (p95 18-45 ms; Node,
+  `bench-aggro-mt.js --only stop`, three runs), against 3.9-4.7 ms for 2.0.10 and 3.5-3.7 ms with 16 MB.
+
+So 2.0.11 keeps 2.0.10's sizes: the rescue look's side-by-side tables share `rescue_tt_mb` (64 MB; 32 / 21 / 16 MB each at
+2 / 3 / 4 searches, at least 8), Tal's look's table is `x_looktt` (16 MB), and at most 64 MB of look / rescue tables are
+alive at a time. Only the quick filter follows upstream (8 MB per look instead of 4; `8 x searches`, at most 56).
+
+Note: the peaks are above `CV.aggroMtMemoryPlan`'s estimate in 2.0.10 already (Threads 4, hash 32: 153 MiB planned, 307
+measured in Node, 217 in Chromium's shorter run). The plan picks the shared memory's maximum (512 MiB at the least), so
+this matters only for a large hash near that maximum. Not changed here.
+
+**One clock for all instances** (`engine/aggro-mt-worker.js`). Every worker's `performance.now()` counts from its own
+start, and background.js starts helpers on demand, so a helper's clock can be seconds or minutes behind slot 0's. The
+engine hands helpers points in time of the main search (its `start`, the hard limit, the swindle's deadline). In 2.0.10
+those checks never fired on a late helper, but its looks were still bounded by a time share computed on slot 0 or by
+their depth (with helpers started 8 s late, no overrun was measured, below). 4.7.0's time share (f37402b) is computed
+on the helper, from the main search's start, so it needs one clock: slot 0 writes its `performance.timeOrigin` into
+rows 10-11 of its control line (`CTL_EPOCH`) and every other instance adds the difference of the origins; slot 0's clock
+is exactly `performance.now()` as before. (Node's `worker_threads` all count from the process's origin, so there the
+difference is 0; it is measured in Chromium.)
+
+**Threads 1 and the single-threaded builds.** Every new path runs only with a helper parked and Threads > 1; one thread
+runs the 2.0.10 code. Built with the crate's old version number (4.6.1), the plain and SIMD builds' code section is
+byte-identical to 2.0.10's (`tal_mode()` keeps its one-thread text through a cfg pair on one
+line; the quick pass hands the threaded build's candidates over by shadowing `cands`); their data differs only in 8 bytes,
+the line numbers of 7 panic locations in `search.rs`. The version number 4.7.0 in `Cargo.toml` changes Cargo's symbol hash,
+which only reorders functions and strings in the binary. `tests/bench-engines.js --diff` 2.0.10 vs 2.0.11: identical, all
+145 steps (answers and `js_now` / `js_random` calls), at fake clock steps 0.1 / 0.037 / 0.013 ms, for the plain, the SIMD
+and the threaded build; the depth-8 signature (98 702 nodes) is unchanged on all three, and the threaded build gives it
+at Threads 1 with helpers parked next to it, handing them nothing (`tests/aggro-mt-looks.test.js`).

@@ -7,7 +7,8 @@
 #   tools/build-aggrochess.sh --no-threaded    only the two single-threaded builds (the 2.0.6 files)
 #   tools/build-aggrochess.sh --out DIR        build into DIR instead of engine/
 #   tools/build-aggrochess.sh --upstream-diff  also write engine-src/aggrochess/upstream.diff (needs git + network):
-#                                              every change against the AggroChess 4.6.1 sources it was made from
+#                                              every change against the AggroChess sources it is based on (v4.7.0
+#                                              since 2.0.11; v4.6.1 until 2.0.10)
 #
 # Pinned tools (a different version gives a different binary, maybe a different speed, but must not change a search;
 # check with: node tests/bench-engines.js --diff OLD.wasm NEW.wasm and node tests/engine-signature.test.js):
@@ -28,7 +29,7 @@ set -euo pipefail
 
 RUST_TOOLCHAIN=1.100.0
 UPSTREAM_REPO=https://github.com/PhelRin/AggroChess
-UPSTREAM_COMMIT=4d7692e955b677e7b3f6ec7a457598c2311685fe   # tag v4.6.1
+UPSTREAM_COMMIT=84d376adce5b1fc0a3fb3459772b7278a808262d   # tag v4.7.0 (2.0.11; until 2.0.10 4d7692e955b677e7b3f6ec7a457598c2311685fe, tag v4.6.1)
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CRATE=$ROOT/engine-src/aggrochess
@@ -133,7 +134,7 @@ if [ "$UPSTREAM_DIFF" = "1" ]; then
   TMP=$(mktemp -d)
   git -C "$TMP" init -q && git -C "$TMP" fetch -q --depth 1 "$UPSTREAM_REPO" "$UPSTREAM_COMMIT" && git -C "$TMP" checkout -q FETCH_HEAD
   {
-    echo "# Changes in engine-src/aggrochess against AggroChess $UPSTREAM_COMMIT (tag v4.6.1, $UPSTREAM_REPO)."
+    echo "# Changes in engine-src/aggrochess against AggroChess $UPSTREAM_COMMIT (tag v4.7.0, $UPSTREAM_REPO)."
     echo "# src/lib.rs and src/web_clock.rs are new (the web wrapper). aggro-ocb.nnue is upstream's; aggro.nnue is the B50 net (2.0.10, README.md)."
     echo "# src/mt.rs (2.0.7) is new too: the threaded build only (cfg(target_feature = \"atomics\"))."
     for f in search eval nnue book matesearch; do diff -u "$TMP/src/$f.rs" "$CRATE/src/$f.rs" --label "a/src/$f.rs" --label "b/src/$f.rs" || true; done

@@ -27,6 +27,12 @@
 //! slot's state word says (main from claimed to ready, the helper from ready to done). 2.0.9 also hands helpers the
 //! rescue look, Tal's look and the swindle reply checks (search.rs); a helper running a job reads the stop word of the
 //! slot that gave it the job (`OWNER`), so a stop reaches those sub-searches without waiting for the main search.
+//! 2.0.11 (AggroChess 4.7.0): the side-by-side looks go through `search::mt_par::run_par` (no job is ever lost: the
+//! calling slot takes whatever no helper took) and each keeps its own Tal mode (`set_own_tal`).
+//!
+//! Clock (2.0.11): every instance's `js_now` is on the main instance's clock (`engine/aggro-mt-worker.js`: slot 0
+//! writes its `performance.timeOrigin` into rows 10-11 of its control line, `CTL_EPOCH`; the others add the
+//! difference of the origins), so an `Instant` the main search took means the same moment on a helper.
 //!
 //! Control words (`CTL`, static, in the initial memory, so a JavaScript view made at start stays valid when the memory
 //! grows). Layout v2 (2.0.9): slot-major, `CTL_STRIDE` = 16 i32 words = one 64-byte cache line per slot, word
@@ -58,7 +64,7 @@ static mut TLS_AREA: Area<{ MAX_SLOTS * TLS_MAX }> = Area([0; MAX_SLOTS * TLS_MA
 /// Layout v2 control words per slot (slot-major, 16 i32 words = 64 bytes per slot, cache-line isolated):
 ///   0 stop, 1 run, 2 helper state, 3 stack base, 4 stack size, 5 stack high-water mark,
 ///   6 ponder flag (1 = pondering on slot 0, cleared to 0 on ponderhit),
-///   7 ponderhit soft limit (ms), 8 ponderhit hard limit (ms).
+///   7 ponderhit soft limit (ms), 8 ponderhit hard limit (ms), 10-11 (slot 0, 2.0.11) the main clock's origin (f64).
 pub const CTL_STOP: usize = 0;
 pub const CTL_RUN: usize = 1;
 pub const CTL_STATE: usize = 2;
@@ -68,6 +74,9 @@ pub const CTL_STACK_HIGH: usize = 5;
 pub const CTL_PONDER: usize = 6;
 pub const CTL_SOFT_MS: usize = 7;
 pub const CTL_HARD_MS: usize = 8;
+/// 2.0.11, slot 0 only: rows 10-11 (bytes 40-47 of its line, 8-aligned) hold the main instance's `performance.timeOrigin`
+/// as an f64, written by its worker at start; Rust never reads or writes them.
+pub const CTL_EPOCH: usize = 10;
 pub const CTL_STRIDE: usize = 16;
 
 #[repr(C, align(64))]
@@ -460,6 +469,11 @@ impl HelperBuilder {
 pub struct HelperHandle(Option<usize>);
 
 impl HelperHandle {
+    /// 2.0.11: a parked helper took the job (false: none was parked, the job was dropped and `join` returns at once).
+    pub fn taken(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// Waits until the helper has finished its job (it returns when the search's stop flag is set), then parks it.
     pub fn join(self) -> Result<(), ()> {
         if let Some(k) = self.0 {
@@ -485,6 +499,46 @@ static HELPERS_USED: Cell<u32> = Cell::new(0);
 #[no_mangle]
 pub extern "C" fn mt_helpers_used() -> u32 {
     HELPERS_USED.replace(0)
+}
+
+/// 2.0.11: helpers parked right now, i.e. how many a search of this instance could hand work to (only the owner's
+/// search hands out work, and every helper it used is parked again by its `join`, so the count holds until it spawns).
+pub fn helpers_free() -> usize {
+    mt_helpers_parked() as usize
+}
+
+// ---------------------------------------------------------------------------
+// 2.0.11 (AggroChess 4.7.0's `Searcher::own_tal` / `tal_mode()`): a search's own Tal mode
+// ---------------------------------------------------------------------------
+
+/// While a single-move look that runs side by side with others (rescue look, Tal's look's quick filter, the quiet-try
+/// scan) searches on this instance: its own Tal mode (0 off, 1 on); 2 = none, the search context's `TAL_MODE` counts.
+/// Upstream keeps it in the `Searcher` (`own_tal: Option<bool>`); one instance runs one search at a time, so a
+/// thread-local is the same thing and leaves the single-threaded builds' `Searcher` untouched. Without it the looks a
+/// search hands to helpers all write the context of the search they work for (`CUR`), switching it for each other.
+#[thread_local]
+static OWN_TAL: Cell<u8> = Cell::new(2);
+
+/// `search.rs`'s `tal_mode()` in the threaded build: the look's own Tal mode while one is set, else the context's.
+#[inline(always)]
+pub fn tal_mode() -> bool {
+    match OWN_TAL.get() {
+        2 => ctx().tal_mode.load(Ordering::Relaxed),
+        v => v == 1,
+    }
+}
+
+/// Sets this instance's own Tal mode (`None`: back to the context's); returns the previous setting.
+#[inline]
+pub fn set_own_tal(v: Option<bool>) -> Option<bool> {
+    let old = OWN_TAL.replace(match v {
+        None => 2,
+        Some(t) => t as u8,
+    });
+    match old {
+        2 => None,
+        t => Some(t == 1),
+    }
 }
 
 /// Lazy SMP threads of this instance's searches (1-7; helpers = threads - 1, as far as parked helpers exist). Only the
