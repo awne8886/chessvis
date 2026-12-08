@@ -1,4 +1,4 @@
-# Changes in engine-src/aggrochess against AggroChess 4d7692e955b677e7b3f6ec7a457598c2311685fe (tag v4.6.1, https://github.com/PhelRin/AggroChess).
+# Changes in engine-src/aggrochess against AggroChess 84d376adce5b1fc0a3fb3459772b7278a808262d (tag v4.7.0, https://github.com/PhelRin/AggroChess).
 # src/lib.rs and src/web_clock.rs are new (the web wrapper). aggro-ocb.nnue is upstream's; aggro.nnue is the B50 net (2.0.10, README.md).
 # src/mt.rs (2.0.7) is new too: the threaded build only (cfg(target_feature = "atomics")).
 --- a/src/search.rs
@@ -206,6 +206,15 @@
  /// Thinking time per move (ms of the hard limit) from which deep mode is on.
  pub static DEEP_MIN_MS: AtomicI32 = AtomicI32::new(4000);
  
+@@ -1001,7 +1053,7 @@
+ 
+ #[inline]
+ fn tal_mode() -> bool {
+-    TAL_MODE.load(Ordering::Relaxed)
++    #[cfg(not(target_feature = "atomics"))] return TAL_MODE.load(Ordering::Relaxed); #[cfg(target_feature = "atomics")] return crate::mt::tal_mode();
+ }
+ /// Root sacrifice candidates are searched to full depth (no late-move reduction).
+ pub static SAC_FULL_DEPTH: AtomicBool = AtomicBool::new(true);
 @@ -1040,38 +1092,56 @@
  }
  
@@ -264,11 +273,11 @@
 +                    best = j;
 +                    best_s = sj;
 +                }
-+            }
+             }
 +            if best != i {
 +                self.moves.swap(i, best);
 +                self.scores.swap(i, best);
-             }
++            }
 +            self.moves[i].assume_init()
          }
 -        self.moves.swap(i, best);
@@ -277,7 +286,17 @@
      }
  }
  
-@@ -1119,6 +1189,11 @@
+@@ -1097,9 +1167,6 @@
+     /// The stop flag of the search this one runs inside (looks and forcing lines have their own
+     /// flag for their own time limit, but a "stop" from the GUI must end them too).
+     pub parent_stop: Option<Arc<AtomicBool>>,
+-    /// A look that runs side by side with others (several threads) keeps its own Tal mode
+-    /// instead of the shared switch, so the looks can't switch it for each other.
+-    pub own_tal: Option<bool>,
+     pub shared_nodes: Arc<AtomicU64>,
+     pub nodes: u64,
+     main: bool,
+@@ -1122,6 +1189,11 @@
      lmr: Box<[[i32; 64]; 64]>,
      acc: Vec<Accumulator>,
      acc_key: Vec<u64>,
@@ -289,7 +308,7 @@
      nnue: bool,
      sac: SacParams,
      /// the mate prover for desperate positions (see MATE_PROBE), made on first use
-@@ -1137,6 +1212,16 @@
+@@ -1140,6 +1212,16 @@
      nmp_color: Color,
      /// How often this search has cleared the table for a second look (see `aspiration`).
      second_looks: u32,
@@ -306,7 +325,15 @@
  }
  
  #[inline]
-@@ -1177,6 +1262,9 @@
+@@ -1159,7 +1241,6 @@
+             tt,
+             stop,
+             parent_stop: None,
+-            own_tal: None,
+             shared_nodes,
+             nodes: 0,
+             main,
+@@ -1181,6 +1262,9 @@
              lmr,
              acc: vec![Accumulator::default(); MAX_PLY + 8],
              acc_key: vec![0; MAX_PLY + 8],
@@ -316,7 +343,7 @@
              nnue: USE_NNUE.load(Ordering::Relaxed),
              sac: SacParams::base(),
              root_only: Vec::new(),
-@@ -1188,25 +1276,59 @@
+@@ -1192,25 +1276,59 @@
              mate_base: 0,
              root_sac: false,
              root_best_sb: 0,
@@ -340,7 +367,7 @@
 -            self.acc_key[ply] = board.hash();
 +        if !self.nnue {
 +            return;
-         }
++        }
 +        let h = board.hash();
 +        if self.acc_key[ply] == h {
 +            if !self.acc_dirty[ply] {
@@ -358,7 +385,7 @@
 +                }
 +                return;
 +            }
-+        }
+         }
 +        self.acc[ply].refresh(board);
 +        self.acc_key[ply] = h;
 +        self.acc_dirty[ply] = false;
@@ -385,7 +412,7 @@
          }
      }
  
-@@ -1281,18 +1403,59 @@
+@@ -1285,18 +1403,59 @@
  
      #[inline]
      fn check_time(&mut self) {
@@ -447,7 +474,7 @@
                  }
                  if let Some(n) = self.node_limit {
                      if self.shared_nodes.load(Ordering::Relaxed) >= n {
-@@ -1366,7 +1529,7 @@
+@@ -1370,7 +1529,7 @@
          };
  
          for i in 0..list.len {
@@ -456,7 +483,7 @@
              let s = if Some(m) == tt_move {
                  20_000_000
              } else if let Some(promo) = m.promotion {
-@@ -1415,7 +1578,7 @@
+@@ -1419,7 +1578,7 @@
                  }
                  s
              };
@@ -465,7 +492,7 @@
          }
      }
  
-@@ -1492,7 +1655,9 @@
+@@ -1496,7 +1655,9 @@
          if ply > self.seldepth {
              self.seldepth = ply;
          }
@@ -476,7 +503,25 @@
  
          if !root {
              if self.stop.load(Ordering::Relaxed) {
-@@ -1652,10 +1817,16 @@
+@@ -1569,7 +1730,7 @@
+         let threatened = !in_check
+             && ply > 0
+             && (pv_node || eval_est >= beta)
+-            && self.tal_mode()
++            && tal_mode()
+             && king_trapped(board, board.side_to_move())
+             && mate_threat(board);
+         if threatened && (ply as i32) < 2 * self.root_depth {
+@@ -1646,7 +1807,7 @@
+                 && ply >= 1
+                 && self.stack[ply - 1].mv.is_some()
+                 && beta.abs() < MATE_BOUND
+-                && !(self.tal_mode() && king_trapped(board, stm))
++                && !(tal_mode() && king_trapped(board, stm))
+                 && !boxed
+                 && !(deep() && ZUGZWANG_GUARD.load(Ordering::Relaxed) && lone_piece(board, stm))
+                 && (ply >= self.nmp_min_ply || stm != self.nmp_color)
+@@ -1656,10 +1817,16 @@
                      self.stack[ply].mv = None;
                      self.stack[ply].cont = NO_CONT;
                      self.hashes.push(hash);
@@ -497,7 +542,16 @@
                      }
                      let s = -self.search(&nb, depth - r, -beta, -beta + 1, ply + 1, !cut_node);
                      self.hashes.pop();
-@@ -2019,6 +2190,10 @@
+@@ -1731,7 +1898,7 @@
+         let mut ncaptures = 0usize;
+         let mut skip_quiets = false;
+         let orig_alpha = alpha;
+-        let tal = self.tal_mode();
++        let tal = tal_mode();
+         let mate_net = net_always() || tal;
+         let mut sac_researches = 0;
+         let mut draw_researches = 0;
+@@ -2023,6 +2190,10 @@
                  if egl > 0 && minor_ending(board) {
                      r -= egl;
                  }
@@ -508,7 +562,7 @@
                  let d = (new_depth - r).clamp(1, new_depth.max(1));
                  score = -self.search(&child, d, -wa - 1, -wa, ply + 1, true);
                  if score > wa && d < new_depth {
-@@ -2164,7 +2339,6 @@
+@@ -2168,7 +2339,6 @@
          if ply >= MAX_PLY - 2 {
              return if in_check { 0 } else { self.static_eval(board, ply) };
          }
@@ -516,7 +570,7 @@
          if eval::is_insufficient_material(board) {
              return self.draw_score(board);
          }
-@@ -2278,8 +2452,8 @@
+@@ -2282,8 +2452,8 @@
  
          // order: captures by MVV-LVA, then checks
          for i in 0..list.len {
@@ -527,7 +581,7 @@
                  let v = captured_piece(board, m);
                  let a = board.piece_on(m.from).unwrap();
                  100_000 + SEE_VALUE[v as usize] * 10 - SEE_VALUE[a as usize] / 10
-@@ -2290,6 +2464,7 @@
+@@ -2294,6 +2464,7 @@
              } else {
                  0
              };
@@ -535,7 +589,32 @@
          }
  
          let mut best_move = None;
-@@ -2372,7 +2547,7 @@
+@@ -2351,14 +2522,6 @@
+         best_score
+     }
+ 
+-    #[inline]
+-    fn tal_mode(&self) -> bool {
+-        match self.own_tal {
+-            Some(t) => t,
+-            None => tal_mode(),
+-        }
+-    }
+-
+     fn root_pv(&self) -> Vec<Move> {
+         (0..self.pv_len[0]).filter_map(|i| self.pv[0][i]).collect()
+     }
+@@ -2380,17 +2543,11 @@
+ pub static PRIME_PCT: AtomicI32 = AtomicI32::new(35);
+ 
+ fn sub_search(tt: &Arc<TranspositionTable>, board: &Board, hist: &[u64], sac: SacParams, budget: Duration, root_only: Vec<Move>, max_depth: i32) -> Option<(i32, i32, Vec<Move>)> {
+-    sub_search_ex(tt, board, hist, sac, budget, root_only, max_depth, false)
+-}
+-
+-/// `own_tal`: the search keeps its Tal mode to itself (for searches that run side by side).
+-#[allow(clippy::too_many_arguments)]
+-fn sub_search_ex(tt: &Arc<TranspositionTable>, board: &Board, hist: &[u64], sac: SacParams, budget: Duration, root_only: Vec<Move>, max_depth: i32, own_tal: bool) -> Option<(i32, i32, Vec<Move>)> {
+     if budget < Duration::from_millis(10) {
          return None;
      }
      let stop = Arc::new(AtomicBool::new(false));
@@ -544,7 +623,81 @@
      t.parent_stop = parent_stop();
      t.sac = sac;
      t.hashes = hist.to_vec();
-@@ -2569,8 +2744,8 @@
+@@ -2400,17 +2557,12 @@
+     t.root_only = root_only;
+     let mut sc = 0;
+     let mut last = None;
+-    if own_tal {
+-        t.own_tal = Some(false);
+-    }
+     for depth in 1..=max_depth {
+         t.root_depth = depth;
+-        let tal = MATE_NET.load(Ordering::Relaxed) && depth > 8 && sc < TAL_MODE_BELOW.load(Ordering::Relaxed);
+-        if own_tal {
+-            t.own_tal = Some(tal);
+-        } else {
+-            TAL_MODE.store(tal, Ordering::Relaxed);
+-        }
++        TAL_MODE.store(
++            MATE_NET.load(Ordering::Relaxed) && depth > 8 && sc < TAL_MODE_BELOW.load(Ordering::Relaxed),
++            Ordering::Relaxed,
++        );
+         sc = aspiration(&mut t, board, depth, sc);
+         if stop.load(Ordering::Relaxed) {
+             break;
+@@ -2420,50 +2572,10 @@
+             break;
+         }
+     }
+-    if !own_tal {
+-        TAL_MODE.store(false, Ordering::Relaxed);
+-    }
++    TAL_MODE.store(false, Ordering::Relaxed);
+     last
+ }
+ 
+-/// Runs `job(i)` for every i in 0..n on `threads` threads (this one included), each thread
+-/// taking the next index when it is free. The results come back in index order. The other
+-/// threads see the same GUI stop as this one.
+-fn run_parallel<T: Send + 'static>(n: usize, threads: usize, job: Arc<dyn Fn(usize) -> T + Send + Sync>) -> Vec<Option<T>> {
+-    let results: Arc<Mutex<Vec<Option<T>>>> = Arc::new(Mutex::new((0..n).map(|_| None).collect()));
+-    let cursor = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+-    let ps = parent_stop();
+-    let work = {
+-        let results = Arc::clone(&results);
+-        let cursor = Arc::clone(&cursor);
+-        move || loop {
+-            let i = cursor.fetch_add(1, Ordering::Relaxed);
+-            if i >= n {
+-                break;
+-            }
+-            let r = job(i);
+-            results.lock().unwrap()[i] = Some(r);
+-        }
+-    };
+-    let work = Arc::new(work);
+-    let mut handles = Vec::new();
+-    for _ in 1..threads.min(n).max(1) {
+-        let w = Arc::clone(&work);
+-        let ps = ps.clone();
+-        let builder = std::thread::Builder::new().stack_size(64 * 1024 * 1024);
+-        handles.push(builder.spawn(move || {
+-            PARENT_STOP.with(|p| *p.borrow_mut() = ps);
+-            w();
+-        }).expect("failed to spawn look thread"));
+-    }
+-    work();
+-    for h in handles {
+-        let _ = h.join();
+-    }
+-    let mut r = results.lock().unwrap();
+-    std::mem::take(&mut *r)
+-}
+-
+ /// One move of the rescue look: a search of `c` alone with a fresh table and searcher, so
+ /// every move gets the same clean look (judged against each other, not against the main
+ /// search's crowded tree).
+@@ -2632,8 +2744,8 @@
  /// limit. A sacrifice found by the timed part is kept, and shown, as long as the open-ended
  /// search has nothing better.
  pub static INFINITE_LOOK_MS: AtomicI32 = AtomicI32::new(30_000);
@@ -555,7 +708,7 @@
  
  pub fn search_position(
      board: &Board,
-@@ -2615,7 +2790,7 @@
+@@ -2678,7 +2790,7 @@
      stop: Arc<AtomicBool>,
      print_info: bool,
  ) -> (Option<Move>, i32) {
@@ -564,7 +717,7 @@
      // `stop` is the GUI's "stop". This search's own time limits stop it through a flag of its
      // own, so a time-out here never looks like a "stop" to the caller (infinite analysis goes on
      // after its timed first part), while a "stop" reaches every search started from here.
-@@ -2624,17 +2799,17 @@
+@@ -2687,17 +2799,17 @@
      PARENT_STOP.with(|p| *p.borrow_mut() = Some(Arc::clone(&gui_stop)));
      LAST_SWINDLE.store(false, Ordering::Relaxed);
      let tt = get_global_tt(TT_SIZE_MB.load(Ordering::Relaxed));
@@ -587,7 +740,7 @@
          eval::NOISE_SEED.store(seed, Ordering::Relaxed);
      } else {
          eval::NOISE.store(0, Ordering::Relaxed);
-@@ -2657,9 +2832,24 @@
+@@ -2720,9 +2832,24 @@
          return (None, score);
      }
  
@@ -614,7 +767,7 @@
          None => limits.depth.is_none() && limits.nodes.is_none(),
      };
      DEEP.store(deep_mode, Ordering::Relaxed);
-@@ -2677,7 +2867,7 @@
+@@ -2740,7 +2867,7 @@
          && deep_mode
          && sac.bonus > 0
          && skill >= 20
@@ -623,7 +776,7 @@
          && limits.nodes.is_none()
          && limits.depth.is_none()
          && ROOT_FILTER.lock().unwrap().is_empty()
-@@ -2686,8 +2876,8 @@
+@@ -2749,8 +2876,8 @@
      } else {
          Vec::new()
      };
@@ -634,7 +787,7 @@
      let look_pct = TAL_LOOK_PCT.load(Ordering::Relaxed).clamp(1, 50);
      if !tal_cands.is_empty() {
          let keep = (100 - look_pct) as u32;
-@@ -2695,7 +2885,7 @@
+@@ -2758,7 +2885,7 @@
          limits.soft = limits.soft.map(|h| h * keep / 100);
      }
  
@@ -643,7 +796,7 @@
      s.parent_stop = Some(Arc::clone(&gui_stop));
      s.sac = sac;
      if print_info && (sac.bonus != SACRIFICE_BONUS.load(Ordering::Relaxed) || sac.any) {
-@@ -2706,6 +2896,10 @@
+@@ -2769,6 +2896,10 @@
      s.start = start;
      s.hard_limit = limits.hard;
      s.node_limit = limits.nodes;
@@ -654,7 +807,7 @@
  
      // ---- Tal's forcing lines (deep mode, in trouble) ----
      let mut quick_score: Option<i32> = None;
-@@ -2773,7 +2967,8 @@
+@@ -2836,7 +2967,8 @@
  
      // helper threads start only now: the forcing lines above are searched on their own first,
      // so the helpers neither take the CPU from them nor crowd their results out of the table
@@ -664,7 +817,7 @@
  
      let mut handles = Vec::new();
      for t in 1..num_threads {
-@@ -2782,19 +2977,46 @@
+@@ -2845,19 +2977,46 @@
          let tt = Arc::clone(&tt);
          let stop = Arc::clone(&stop);
          let nodes = Arc::clone(&nodes);
@@ -713,7 +866,7 @@
          }).expect("failed to spawn helper thread"));
      }
  
-@@ -2804,6 +3026,8 @@
+@@ -2867,6 +3026,8 @@
      let mut stability = 0;
      let mut prev_score = 0;
      let mut done_depth = 0;
@@ -722,7 +875,7 @@
  
      TAL_MODE.store(false, Ordering::Relaxed);
      for depth in 1..=max_depth {
-@@ -2824,6 +3048,10 @@
+@@ -2887,6 +3048,10 @@
          }
          best_score = score;
          done_depth = depth;
@@ -733,7 +886,7 @@
          *LAST_PV.lock().unwrap() = pv.clone();
          // infinite analysis: a sacrifice the timed first part found stays on show while
          // nothing better turns up
-@@ -2832,9 +3060,31 @@
+@@ -2895,9 +3060,31 @@
              _ => (score, pv),
          };
  
@@ -766,7 +919,7 @@
              let ms = elapsed.as_millis().max(1);
              out!(
                  "info depth {} seldepth {} score {} nodes {} nps {} hashfull {} time {} pv {}",
-@@ -2849,7 +3099,7 @@
+@@ -2912,7 +3099,7 @@
              );
          }
  
@@ -775,7 +928,7 @@
              // a forced mate was found deep enough; no need to keep thinking
              let mate_dist = MATE - best_score.abs();
              if mate_dist < depth {
-@@ -2864,26 +3114,28 @@
+@@ -2927,26 +3114,28 @@
              stability = 0;
          }
          prev_best = best_move;
@@ -821,7 +974,7 @@
              let lost = best_score <= -RESCUE_BELOW.load(Ordering::Relaxed) && best_score > -MATE_BOUND;
              if !lost {
                  s.hard_limit = main_hard;
-@@ -2898,6 +3150,24 @@
+@@ -2961,6 +3150,24 @@
                  break;
              }
          }
@@ -846,7 +999,7 @@
      }
  
      stop.store(true, Ordering::Relaxed);
-@@ -2905,6 +3175,86 @@
+@@ -2968,10 +3175,90 @@
          let _ = h.join();
      }
  
@@ -931,86 +1084,115 @@
 +    }
 +
      // ---- rescue look ----
+-    // (side by side, the looks can finish well before the hard limit when some find a mate
+-    // fast; the time left then must not go to the swindle, which would overrule them)
+-    let mut rescue_ran_par = false;
++    // (2.0.11, AggroChess 4.7.0 7af9cb4: side by side, the looks can finish well before the hard limit when some find a
++    // mate fast; the time left then must not go to the swindle, which would overrule them)
++    #[cfg(target_feature = "atomics")] let mut rescue_ran_par = false; #[cfg(not(target_feature = "atomics"))] let rescue_ran_par = false;
      if !rescue_cands.is_empty()
          && best_score.abs() < MATE_BOUND
-@@ -2935,33 +3285,122 @@
+         && best_score <= -RESCUE_BELOW.load(Ordering::Relaxed)
+@@ -2986,28 +3273,17 @@
+         if RESCUE_QUICK_PCT.load(Ordering::Relaxed) <= 0 {
+             keep = cands.clone();
+         }
+-        // With several threads the moves are looked at side by side, each by its own search
+-        // with its own table: the same time over fewer rounds, so every look gets deeper.
+-        let (r_hashes, r_sac) = (s.hashes.clone(), s.sac);
+-        // `quick`: every look gets the same time. Otherwise a look takes, when it starts, its
+-        // share of what is left up to the hard limit (as on one thread), so time a short look
+-        // leaves over goes to the ones after it.
+-        let rescue_par = |cs: &[Move], quick: Option<Duration>| -> Vec<Option<(i32, i32, Vec<Move>)>> {
+-            let workers = num_threads.min(cs.len()).max(1);
+-            let n = cs.len();
+-            let mb = RESCUE_TT_MB.load(Ordering::Relaxed).clamp(1, 1024) as usize;
+-            let mb = mb.min(256 / workers).max(mb.min(16));
+-            let (b, h, sp, cs) = (board.clone(), r_hashes.clone(), r_sac, cs.to_vec());
+-            let r = run_parallel(n, workers, Arc::new(move |i| {
+-                let each = quick.unwrap_or_else(|| hard.saturating_sub(start.elapsed()) / (n - i).div_ceil(workers) as u32);
+-                let tt = Arc::new(TranspositionTable::new(mb));
+-                sub_search_ex(&tt, &b, &h, sp, each, vec![cs[i]], MAX_PLY as i32 - 8, true)
+-            }));
+-            r.into_iter().map(|x| x.flatten()).collect()
+-        };
+-        if num_threads > 1 && RESCUE_QUICK_PCT.load(Ordering::Relaxed) > 0 && !cands.is_empty() {
+-            let res = rescue_par(&cands, Some(quick * cands.len() as u32 / cands.len().div_ceil(num_threads.min(cands.len())) as u32));
+-            for (&c, r) in cands.iter().zip(res) {
++        // 2.0.11 (AggroChess 4.7.0 9fd798a): with helpers the quick looks run side by side too, each with its own table
++        // and its own Tal mode: the same time over fewer rounds, so every look gets deeper. Only as many side by side
++        // as helpers are parked (`rescue_w`); with none, the one-thread code below runs.
++        #[cfg(target_feature = "atomics")]
++        let rescue_w = if num_threads > 1 { num_threads.min(1 + crate::mt::helpers_free()) } else { 1 };
++        #[cfg(target_feature = "atomics")]
++        let cands = if rescue_w > 1 && cands.len() > 1 && RESCUE_QUICK_PCT.load(Ordering::Relaxed) > 0 {
++            let w = rescue_w.min(cands.len());
++            let each = quick * cands.len() as u32 / cands.len().div_ceil(w) as u32;
++            let par = mt_par::rescue_looks(board, &s.hashes, s.sac, &cands, w, Some(each), hard, start);
++            for (&c, r) in cands.iter().zip(par.results) {
+                 if let Some((sc, d, _)) = r {
+                     if print_info && std::env::var("AGGRO_LOOKDBG").is_ok() {
+                         out!("info string rescue quick {} {} at depth {}", c, sc, d);
+@@ -3017,8 +3293,12 @@
+                     }
+                 }
+             }
+-        }
+-        for &c in cands.iter().filter(|_| num_threads == 1 && RESCUE_QUICK_PCT.load(Ordering::Relaxed) > 0) {
++            // done: nothing left for the one-thread loop below
++            Vec::new()
++        } else {
++            cands
++        };
++        for &c in cands.iter().filter(|_| RESCUE_QUICK_PCT.load(Ordering::Relaxed) > 0) {
+             if let Some((sc, d, _)) = rescue_one(&mut s, &stop, board, c, quick, start) {
+                 if print_info && std::env::var("AGGRO_LOOKDBG").is_ok() {
+                     out!("info string rescue quick {} {} at depth {}", c, sc, d);
+@@ -3033,44 +3313,77 @@
          if !keep.is_empty() {
              let mut order = vec![best_move.unwrap()];
              order.extend(keep);
 -            let n = order.len() as u32;
 -            let mut reference: Option<i32> = None;
+-            let mut par = if num_threads > 1 {
+-                rescue_ran_par = true;
+-                rescue_par(&order, None)
+-            } else {
+-                Vec::new()
+-            };
 -            for (i, &c) in order.iter().enumerate() {
--                let each = hard.saturating_sub(start.elapsed()) / (n - i as u32);
--                if let Some((sc, d, pv)) = rescue_one(&mut s, &stop, board, c, each, start) {
+-                let r = if num_threads > 1 {
+-                    par[i].take()
+-                } else {
+-                    let each = hard.saturating_sub(start.elapsed()) / (n - i as u32);
+-                    rescue_one(&mut s, &stop, board, c, each, start)
+-                };
+-                if let Some((sc, d, pv)) = r {
 -                    if print_info {
 -                        out!("info string rescue look: {} scores {} at depth {}", pv_string(board, &pv), sc, d);
 -                    }
 -                    if d < min_depth {
 -                        continue;
-+            #[cfg(target_feature = "atomics")]
-+            let use_parallel_rescue = num_threads > 1 && order.len() > 1;
-+            #[cfg(not(target_feature = "atomics"))]
-+            let use_parallel_rescue = false;
-+
-+            #[cfg(target_feature = "atomics")]
-+            if use_parallel_rescue {
-+                let workers = num_threads.min(order.len());
-+                let rounds = ((order.len() + workers - 1) / workers).max(1) as u32;
-+                let rem = hard.saturating_sub(start.elapsed());
-+                let each = rem / rounds;
-+                let tt_mb = (RESCUE_TT_MB.load(Ordering::Relaxed).clamp(1, 256) as usize / workers).max(8);
-+                let cursor = Arc::new(AtomicUsize::new(0));
-+                let results: Arc<Mutex<Vec<Option<(i32, i32, Vec<Move>)>>>> = Arc::new(Mutex::new(vec![None; order.len()]));
-+                let order_arc = Arc::new(order.clone());
-+                let hist_arc = Arc::new(s.hashes.clone());
-+                let pstop = parent_stop();
-+                let mut r_handles = Vec::new();
-+                for _ in 1..workers {
-+                    let b = board.clone();
-+                    let h = Arc::clone(&hist_arc);
-+                    let ord = Arc::clone(&order_arc);
-+                    let cur = Arc::clone(&cursor);
-+                    let res = Arc::clone(&results);
-+                    let ps = pstop.clone();
-+                    r_handles.push(crate::mt::HelperBuilder::new().spawn(move || {
-+                        PARENT_STOP.with(|p| *p.borrow_mut() = ps);
-+                        let rtt = Arc::new(TranspositionTable::new(tt_mb));
-+                        loop {
-+                            let idx = cur.fetch_add(1, Ordering::Relaxed);
-+                            // 2.0.9: never past the hard limit, even if fewer helpers took work than planned
-+                            let left = hard.saturating_sub(start.elapsed());
-+                            if idx >= ord.len() || crate::mt::stop_requested() || left.is_zero() {
-+                                break;
-+                            }
-+                            rtt.clear();
-+                            let out_r = sub_search(&rtt, &b, &h, sac, each.min(left), vec![ord[idx]], MAX_PLY as i32 - 8);
-+                            res.lock().unwrap()[idx] = out_r;
-+                        }
-+                        PARENT_STOP.with(|p| *p.borrow_mut() = None);
-+                    }).expect("failed to spawn rescue helper"));
-+                }
-+                {
-+                    let rtt = Arc::new(TranspositionTable::new(tt_mb));
-+                    loop {
-+                        let idx = cursor.fetch_add(1, Ordering::Relaxed);
-+                        let left = hard.saturating_sub(start.elapsed());
-+                        if idx >= order_arc.len() || crate::mt::stop_requested() || left.is_zero() {
-+                            break;
-+                        }
-+                        rtt.clear();
-+                        let out_r = sub_search(&rtt, board, &hist_arc, sac, each.min(left), vec![order_arc[idx]], MAX_PLY as i32 - 8);
-+                        results.lock().unwrap()[idx] = out_r;
-                     }
+-                    }
 -                    if i == 0 {
 -                        // the main move is judged by the more pessimistic of its two looks: in a
 -                        // lost position the look is there to find a resource
 -                        if sc.abs() < MATE_BOUND {
 -                            reference = Some(sc.min(best_score));
-+                }
-+                for rh in r_handles {
-+                    let _ = rh.join();
-+                }
-+                let done = results.lock().unwrap();
++            #[cfg(target_feature = "atomics")]
++            let use_parallel_rescue = rescue_w > 1 && order.len() > 1;
++            #[cfg(not(target_feature = "atomics"))]
++            let use_parallel_rescue = false;
++
++            #[cfg(target_feature = "atomics")]
++            if use_parallel_rescue {
++                // 2.0.11 (AggroChess 4.7.0 f37402b): each look takes, when it starts, its share of what is left up to
++                // the hard limit (as on one thread), so time a short look leaves over goes to the ones after it; 2.0.9
++                // gave every look a fixed share, and what the fast ones left went to the swindle step (study X3)
++                let par = mt_par::rescue_looks(board, &s.hashes, s.sac, &order, rescue_w.min(order.len()), None, hard, start);
++                // the look really ran side by side only if a helper searched at least one of the moves
++                rescue_ran_par = par.helper_jobs > 0;
++                let done = par.results;
 +                let mut reference: Option<i32> = None;
 +                for (i, &c) in order.iter().enumerate() {
 +                    if let Some((sc, d, ref pv)) = done[i] {
@@ -1079,9 +1261,44 @@
                          }
                      }
                  }
-@@ -3011,22 +3450,101 @@
+@@ -3116,53 +3429,80 @@
+             TAL_MODE.store(LOOK_TAL.load(Ordering::Relaxed), Ordering::Relaxed);
+             let look_dbg = std::env::var("AGGRO_LOOKDBG").is_ok();
+             let look_start = Instant::now();
++            // 2.0.11: how many searches can run side by side in the look (this one and the parked helpers)
++            #[cfg(target_feature = "atomics")]
++            let look_w = if num_threads > 1 { num_threads.min(1 + crate::mt::helpers_free()) } else { 1 };
+             // A quick look at each candidate first: one that is hopeless even then (far below
              // the best move) is dropped, so the real look goes to the others.
-             let cands: Vec<Move> = if cands.len() > 1 {
+-            let cands: Vec<Move> = if cands.len() > 1 && num_threads > 1 {
+-                // side by side: the same time over fewer rounds
+-                let workers = num_threads.min(cands.len());
+-                let quick = sac_budget / 12 * cands.len() as u32 / cands.len().div_ceil(workers) as u32;
+-                let (b, h, cs) = (board.clone(), s.hashes.clone(), cands.clone());
+-                let res = run_parallel(cands.len(), workers, Arc::new(move |i| {
+-                    let qtt = Arc::new(TranspositionTable::new(8));
+-                    sub_search_ex(&qtt, &b, &h, sac, quick, vec![cs[i]], 10, true)
+-                }));
+-                if quick >= Duration::from_millis(10) {
+-                    // as after the one-thread filter's searches
+-                    TAL_MODE.store(false, Ordering::Relaxed);
+-                }
+-                cands
+-                    .iter()
+-                    .zip(res)
+-                    .filter(|(&c, r)| match r.as_ref().and_then(|x| x.as_ref()) {
+-                        Some(&(sc, d, _)) => {
+-                            if look_dbg {
+-                                out!("info string look quick {} d{} {}", cozy_chess::util::display_uci_move(board, c), d, sc);
+-                            }
+-                            sc >= best_score - 900
+-                        }
+-                        None => true,
+-                    })
+-                    .map(|(&c, _)| c)
+-                    .collect()
+-            } else if cands.len() > 1 {
++            let cands: Vec<Move> = if cands.len() > 1 {
                  let quick = sac_budget / 12;
 -                cands
 -                    .iter()
@@ -1089,69 +1306,39 @@
 -                    .filter(|&c| {
 -                        let qtt = Arc::new(TranspositionTable::new(8));
 -                        match sub_search(&qtt, board, &s.hashes, sac, quick, vec![c], 10) {
--                            Some((sc, d, _)) => {
 +                #[cfg(target_feature = "atomics")]
-+                let parallel_quick = num_threads > 1;
++                let parallel_quick = look_w > 1;
 +                #[cfg(not(target_feature = "atomics"))]
 +                let parallel_quick = false;
 +                #[cfg(target_feature = "atomics")]
 +                if parallel_quick {
-+                    let workers = num_threads.min(cands.len());
-+                    let cursor = Arc::new(AtomicUsize::new(0));
-+                    let keep_flags = Arc::new(Mutex::new(vec![true; cands.len()]));
-+                    let cands_arc = Arc::new(cands.clone());
-+                    let hist_arc = Arc::new(s.hashes.clone());
-+                    let pstop = parent_stop();
-+                    let mut q_handles = Vec::new();
-+                    for _ in 1..workers {
-+                        let b = board.clone();
-+                        let h = Arc::clone(&hist_arc);
-+                        let ca = Arc::clone(&cands_arc);
-+                        let cur = Arc::clone(&cursor);
-+                        let kf = Arc::clone(&keep_flags);
-+                        let ps = pstop.clone();
-+                        q_handles.push(crate::mt::HelperBuilder::new().spawn(move || {
-+                            PARENT_STOP.with(|p| *p.borrow_mut() = ps);
-+                            let qtt = Arc::new(TranspositionTable::new(4));
-+                            loop {
-+                                let idx = cur.fetch_add(1, Ordering::Relaxed);
-+                                if idx >= ca.len() || crate::mt::stop_requested() {
-+                                    break;
-+                                }
-+                                qtt.clear();
-+                                if let Some((sc, _, _)) = sub_search(&qtt, &b, &h, sac, quick, vec![ca[idx]], 10) {
-+                                    kf.lock().unwrap()[idx] = sc >= best_score - 900;
-+                                }
-+                            }
-+                            PARENT_STOP.with(|p| *p.borrow_mut() = None);
-+                        }).expect("failed to spawn tal quick helper"));
++                    // 2.0.11 (AggroChess 4.7.0): side by side the same time over fewer rounds (each quick look longer),
++                    // 8 MB each as on one thread, each with its own Tal mode
++                    let w = look_w.min(cands.len());
++                    let quick = quick * cands.len() as u32 / cands.len().div_ceil(w) as u32;
++                    let res = mt_par::looks(board, &s.hashes, sac, &cands, w, quick, 8, 10);
++                    if quick >= Duration::from_millis(10) {
++                        // as after the one-thread filter's searches
++                        TAL_MODE.store(false, Ordering::Relaxed);
 +                    }
-+                    {
-+                        let qtt = Arc::new(TranspositionTable::new(4));
-+                        loop {
-+                            let idx = cursor.fetch_add(1, Ordering::Relaxed);
-+                            if idx >= cands_arc.len() || crate::mt::stop_requested() {
-+                                break;
-+                            }
-+                            qtt.clear();
-+                            if let Some((sc, d, _)) = sub_search(&qtt, board, &hist_arc, sac, quick, vec![cands_arc[idx]], 10) {
++                    cands
++                        .iter()
++                        .zip(res)
++                        .filter(|(&c, r)| match r {
+                             Some((sc, d, _)) => {
                                  if look_dbg {
--                                    out!("info string look quick {} d{} {}", cozy_chess::util::display_uci_move(board, c), d, sc);
-+                                    out!("info string look quick {} d{} {}", cozy_chess::util::display_uci_move(board, cands_arc[idx]), d, sc);
+                                     out!("info string look quick {} d{} {}", cozy_chess::util::display_uci_move(board, c), d, sc);
                                  }
 -                                sc >= best_score - 900
-+                                keep_flags.lock().unwrap()[idx] = sc >= best_score - 900;
++                                *sc >= best_score - 900
                              }
--                            None => true,
-                         }
+                             None => true,
+-                        }
 -                    })
 -                    .collect()
-+                    }
-+                    for qh in q_handles {
-+                        let _ = qh.join();
-+                    }
-+                    let flags = keep_flags.lock().unwrap();
-+                    cands.iter().enumerate().filter(|&(i, _)| flags[i]).map(|(_, &c)| c).collect()
++                        })
++                        .map(|(&c, _)| c)
++                        .collect()
 +                } else {
 +                    cands
 +                        .iter()
@@ -1193,11 +1380,69 @@
              } else {
                  cands
              };
-@@ -3053,29 +3571,129 @@
+@@ -3189,11 +3529,16 @@
                          break;
                      }
                      let mut tries: Vec<(i32, Move)> = Vec::new();
--                    for &m in &root_moves {
+-                    // with several threads the scan's searches run side by side (each a little
+-                    // longer, in less time all told)
+-                    let mut scanned: Vec<Option<Option<(i32, i32, Vec<Move>)>>> = Vec::new();
+-                    if num_threads > 1 {
+-                        let ms: Vec<Move> = root_moves
++                    #[cfg(target_feature = "atomics")]
++                    let parallel_tries = look_w > 1;
++                    #[cfg(not(target_feature = "atomics"))]
++                    let parallel_tries = false;
++
++                    #[cfg(target_feature = "atomics")]
++                    if parallel_tries {
++                        // 2.0.11 (AggroChess 4.7.0): side by side, each scan search a little longer (in less time all
++                        // told), each with its own Tal mode; judged in the root moves' order as on one thread
++                        let qmoves: Vec<Move> = root_moves
+                             .iter()
+                             .copied()
+                             .filter(|&m| {
+@@ -3205,49 +3550,56 @@
+                                 child.checkers().is_empty()
+                             })
+                             .collect();
+-                        let workers = num_threads.min(ms.len()).max(1);
+-                        let per = (scan * workers as u32).min(Duration::from_millis(80));
+-                        let (b, h, ms2) = (board.clone(), s.hashes.clone(), ms.clone());
+-                        let res = run_parallel(ms.len(), workers, Arc::new(move |i| {
+-                            let qtt = Arc::new(TranspositionTable::new(4));
+-                            sub_search_ex(&qtt, &b, &h, sac, per, vec![ms2[i]], 12, true)
+-                        }));
+-                        if per >= Duration::from_millis(10) && !ms.is_empty() {
++                        let w = look_w.min(qmoves.len()).max(1);
++                        let per_move = (scan * w as u32).min(Duration::from_millis(80));
++                        let res = mt_par::looks(board, &s.hashes, sac, &qmoves, w, per_move, 4, 12);
++                        if per_move >= Duration::from_millis(10) && !qmoves.is_empty() {
+                             TAL_MODE.store(false, Ordering::Relaxed);
+                         }
+-                        let mut res = res.into_iter();
+-                        for &m in &root_moves {
+-                            scanned.push(if ms.contains(&m) { res.next().flatten() } else { None });
++                        for (&m, r) in qmoves.iter().zip(res) {
++                            let (sc, line) = match r {
++                                Some((sc, d, line)) if d >= 8 => (sc, line),
++                                _ => continue,
++                            };
++                            let mut child = board.clone();
++                            child.play_unchecked(m);
++                            let prepared = line.len() >= 3 && {
++                                let mut nb = child.clone();
++                                nb.is_legal(line[1]) && {
++                                    nb.play_unchecked(line[1]);
++                                    nb.is_legal(line[2]) && nb.piece_on(line[2].from) != Some(Piece::King) && !see_ge(&nb, line[2], -250)
++                                }
++                            };
++                            if prepared || mate_threat(&child) {
++                                tries.push((sc, m));
++                            }
+                         }
+                     }
+-                    for (mi, &m) in root_moves.iter().enumerate() {
 -                        if Some(m) == best_move || tal_cands.contains(&m) || is_capture(board, m) || m.promotion.is_some() {
 -                            continue;
 -                        }
@@ -1205,114 +1450,10 @@
 -                        child.play_unchecked(m);
 -                        if !child.checkers().is_empty() {
 -                            continue;
-+                    #[cfg(target_feature = "atomics")]
-+                    let parallel_tries = num_threads > 1;
-+                    #[cfg(not(target_feature = "atomics"))]
-+                    let parallel_tries = false;
-+
-+                    #[cfg(target_feature = "atomics")]
-+                    if parallel_tries {
-+                        let qmoves: Vec<Move> = root_moves
-+                            .iter()
-+                            .copied()
-+                            .filter(|&m| {
-+                                if Some(m) == best_move || tal_cands.contains(&m) || is_capture(board, m) || m.promotion.is_some() {
-+                                    return false;
-+                                }
-+                                let mut child = board.clone();
-+                                child.play_unchecked(m);
-+                                child.checkers().is_empty()
-+                            })
-+                            .collect();
-+                        if !qmoves.is_empty() {
-+                            let workers = num_threads.min(qmoves.len());
-+                            let per_move = (scan * workers as u32).min(Duration::from_millis(80));
-+                            let cursor = Arc::new(AtomicUsize::new(0));
-+                            let out_tries: Arc<Mutex<Vec<(i32, Move)>>> = Arc::new(Mutex::new(Vec::new()));
-+                            let qm_arc = Arc::new(qmoves);
-+                            let hist_arc = Arc::new(s.hashes.clone());
-+                            let pstop = parent_stop();
-+                            let mut t_handles = Vec::new();
-+                            for _ in 1..workers {
-+                                let b = board.clone();
-+                                let h = Arc::clone(&hist_arc);
-+                                let qm = Arc::clone(&qm_arc);
-+                                let cur = Arc::clone(&cursor);
-+                                let ot = Arc::clone(&out_tries);
-+                                let ps = pstop.clone();
-+                                t_handles.push(crate::mt::HelperBuilder::new().spawn(move || {
-+                                    PARENT_STOP.with(|p| *p.borrow_mut() = ps);
-+                                    let qtt = Arc::new(TranspositionTable::new(4));
-+                                    loop {
-+                                        let idx = cur.fetch_add(1, Ordering::Relaxed);
-+                                        if idx >= qm.len() || crate::mt::stop_requested() {
-+                                            break;
-+                                        }
-+                                        let m = qm[idx];
-+                                        let mut child = b.clone();
-+                                        child.play_unchecked(m);
-+                                        qtt.clear();
-+                                        let (sc, line) = match sub_search(&qtt, &b, &h, sac, per_move, vec![m], 12) {
-+                                            Some((sc, d, line)) if d >= 8 => (sc, line),
-+                                            _ => continue,
-+                                        };
-+                                        let prepared = line.len() >= 3 && {
-+                                            let mut nb = child.clone();
-+                                            nb.is_legal(line[1]) && {
-+                                                nb.play_unchecked(line[1]);
-+                                                nb.is_legal(line[2]) && nb.piece_on(line[2].from) != Some(Piece::King) && !see_ge(&nb, line[2], -250)
-+                                            }
-+                                        };
-+                                        if prepared || mate_threat(&child) {
-+                                            ot.lock().unwrap().push((sc, m));
-+                                        }
-+                                    }
-+                                    PARENT_STOP.with(|p| *p.borrow_mut() = None);
-+                                }).expect("failed to spawn quiet-tries helper"));
-+                            }
-+                            {
-+                                let qtt = Arc::new(TranspositionTable::new(4));
-+                                loop {
-+                                    let idx = cursor.fetch_add(1, Ordering::Relaxed);
-+                                    if idx >= qm_arc.len() || crate::mt::stop_requested() {
-+                                        break;
-+                                    }
-+                                    let m = qm_arc[idx];
-+                                    let mut child = board.clone();
-+                                    child.play_unchecked(m);
-+                                    qtt.clear();
-+                                    let (sc, line) = match sub_search(&qtt, board, &hist_arc, sac, per_move, vec![m], 12) {
-+                                        Some((sc, d, line)) if d >= 8 => (sc, line),
-+                                        _ => continue,
-+                                    };
-+                                    let prepared = line.len() >= 3 && {
-+                                        let mut nb = child.clone();
-+                                        nb.is_legal(line[1]) && {
-+                                            nb.play_unchecked(line[1]);
-+                                            nb.is_legal(line[2]) && nb.piece_on(line[2].from) != Some(Piece::King) && !see_ge(&nb, line[2], -250)
-+                                        }
-+                                    };
-+                                    if prepared || mate_threat(&child) {
-+                                        out_tries.lock().unwrap().push((sc, m));
-+                                    }
-+                                }
-+                            }
-+                            for th in t_handles {
-+                                let _ = th.join();
-+                            }
-+                            tries = out_tries.lock().unwrap().clone();
-                         }
--                        let qtt = Arc::new(TranspositionTable::new(4));
--                        let (sc, line) = match sub_search(&qtt, board, &s.hashes, sac, scan.min(Duration::from_millis(80)), vec![m], 12) {
--                            Some((sc, d, line)) if d >= 8 => (sc, line),
--                            _ => continue,
--                        };
--                        let prepared = line.len() >= 3 && {
--                            let mut b = child.clone();
--                            b.is_legal(line[1]) && {
--                                b.play_unchecked(line[1]);
--                                b.is_legal(line[2]) && b.piece_on(line[2].from) != Some(Piece::King) && !see_ge(&b, line[2], -250)
-+                    }
+-                        }
+-                        let found = if num_threads > 1 {
+-                            scanned[mi].take().flatten()
+-                        } else {
 +                    if !parallel_tries {
 +                        for &m in &root_moves {
 +                            if Some(m) == best_move || tal_cands.contains(&m) || is_capture(board, m) || m.promotion.is_some() {
@@ -1323,7 +1464,18 @@
 +                            if !child.checkers().is_empty() {
 +                                continue;
 +                            }
-+                            let qtt = Arc::new(TranspositionTable::new(4));
+                             let qtt = Arc::new(TranspositionTable::new(4));
+-                            sub_search(&qtt, board, &s.hashes, sac, scan.min(Duration::from_millis(80)), vec![m], 12)
+-                        };
+-                        let (sc, line) = match found {
+-                            Some((sc, d, line)) if d >= 8 => (sc, line),
+-                            _ => continue,
+-                        };
+-                        let prepared = line.len() >= 3 && {
+-                            let mut b = child.clone();
+-                            b.is_legal(line[1]) && {
+-                                b.play_unchecked(line[1]);
+-                                b.is_legal(line[2]) && b.piece_on(line[2].from) != Some(Piece::King) && !see_ge(&b, line[2], -250)
 +                            let (sc, line) = match sub_search(&qtt, board, &s.hashes, sac, scan.min(Duration::from_millis(80)), vec![m], 12) {
 +                                Some((sc, d, line)) if d >= 8 => (sc, line),
 +                                _ => continue,
@@ -1344,7 +1496,17 @@
                          }
                      }
                      tries.sort_by(|a, b| b.0.cmp(&a.0));
-@@ -3130,7 +3748,8 @@
+@@ -3273,8 +3625,7 @@
+                     sac_budget.saturating_sub(look_start.elapsed()) / (n_sac - ci) as u32
+                 };
+                 let look_stop = Arc::new(AtomicBool::new(false));
+-                // (with helpers the look's table fills that much faster: it grows with them, up to four)
+-                let look_tt = Arc::new(TranspositionTable::new(LOOK_TT_MB.load(Ordering::Relaxed) as usize * num_threads.min(4)));
++                let look_tt = Arc::new(TranspositionTable::new(LOOK_TT_MB.load(Ordering::Relaxed) as usize));
+                 let cand_start = Instant::now();
+                 // The sacrifice's own follow-up sacrifice (Qf6+ Bxf6 gxf6+ Kg8, and now
+                 // Rxh7!): a short search finds the main line, and our next position on it with
+@@ -3303,7 +3654,8 @@
                      }
                  }
                  let each = each.saturating_sub(cand_start.elapsed());
@@ -1354,15 +1516,38 @@
                  t.parent_stop = parent_stop();
                  t.sac = sac;
                  t.hashes = s.hashes.clone();
-@@ -3142,6 +3761,33 @@
+@@ -3315,29 +3667,33 @@
                  // worked out about the mating nets is not thrown away
                  t.mate = s.mate.take();
                  t.mate_base = t.mate.as_ref().map_or(0, |m| m.nodes());
+-                // With several threads, helpers search the same sacrifice alongside into the
+-                // look's table (as the main search's helpers do), and stop with the look.
+-                let mut look_helpers = Vec::new();
+-                for ht in 1..num_threads {
+-                    let (b, h, tt, st) = (board.clone(), s.hashes.clone(), Arc::clone(&look_tt), Arc::clone(&look_stop));
+-                    let ps = parent_stop();
+-                    let builder = std::thread::Builder::new().stack_size(64 * 1024 * 1024);
+-                    look_helpers.push(builder.spawn(move || {
+-                        PARENT_STOP.with(|p| *p.borrow_mut() = ps.clone());
+-                        let mut u = Searcher::new(tt, st, Arc::new(AtomicU64::new(0)), false);
+-                        u.parent_stop = ps;
+-                        u.sac = sac;
+-                        u.hashes = h;
+-                        u.root_color = b.side_to_move();
+-                        u.root_only = vec![cand];
+-                        let mut d = 1 + (ht % 2) as i32;
+-                        let mut score = 0;
+-                        while d <= max_depth && !u.stop.load(Ordering::Relaxed) {
+-                            u.root_depth = d;
+-                            score = aspiration(&mut u, &b, d, score);
+-                            d += 1;
+-                        }
+-                    }).expect("failed to spawn look helper"));
 +                #[cfg(target_feature = "atomics")]
 +                let mut look_handles = Vec::new();
 +                #[cfg(target_feature = "atomics")]
-+                if num_threads > 1 && each >= Duration::from_millis(30) {
-+                    for ht in 1..num_threads {
++                if look_w > 1 && each >= Duration::from_millis(30) {
++                    for ht in 1..look_w {
 +                        let b = board.clone();
 +                        let h = t.hashes.clone();
 +                        let ltt = Arc::clone(&look_tt);
@@ -1375,7 +1560,8 @@
 +                            hs.root_color = b.side_to_move();
 +                            hs.root_only = vec![cand];
 +                            hs.tid = ht as u8;
-+                            let mut d = 1 + (ht % 3) as i32;
++                            // 2.0.11: upstream 4.7.0's start depth for the look's helpers (2.0.9: 1 + ht % 3)
++                            let mut d = 1 + (ht % 2) as i32;
 +                            let mut hsc = 0;
 +                            while d <= max_depth && !hs.stop.load(Ordering::Relaxed) {
 +                                hs.root_depth = d;
@@ -1384,23 +1570,22 @@
 +                            }
 +                        }).expect("failed to spawn tal look helper"));
 +                    }
-+                }
+                 }
                  let mut sc = 0;
                  let mut last = None;
-                 let mut before = -INF;
-@@ -3161,6 +3807,11 @@
-                         out!("info string look {} d{} {} t{} pv {}", cozy_chess::util::display_uci_move(board, cand), depth, sc, start.elapsed().as_millis(), pv_string(board, &t.root_pv()));
+@@ -3359,8 +3715,9 @@
                      }
                  }
-+                look_stop.store(true, Ordering::Relaxed);
+                 look_stop.store(true, Ordering::Relaxed);
+-                for h in look_helpers {
+-                    let _ = h.join();
 +                #[cfg(target_feature = "atomics")]
 +                for lh in look_handles {
 +                    let _ = lh.join();
-+                }
+                 }
                  s.mate = t.mate.take();
                  if let Some((sc, d, pv)) = last {
-                     if print_info {
-@@ -3278,8 +3929,14 @@
+@@ -3480,8 +3837,14 @@
              }
          }
      }
@@ -1417,7 +1602,7 @@
      (best_move, best_score)
  }
  
-@@ -3370,36 +4027,195 @@
+@@ -3572,36 +3935,195 @@
          }
          let t_trap = base + gain;
          let (mut fall, mut total) = (0.0f64, 0.0f64);
@@ -1598,8 +1783,9 @@
 +                if v >= t_trap {
 +                    fall += natural;
 +                }
-+            }
-+        }
+             }
+         }
+-        rates.push((m, fall / total));
 +        #[cfg(not(target_feature = "atomics"))]
 +        {
 +            let _ = sw_threads;
@@ -1631,14 +1817,13 @@
 +                if v >= t_trap {
 +                    fall += natural;
 +                }
-             }
-         }
--        rates.push((m, fall / total));
++            }
++        }
 +        rates.push((m, fall / total.max(1.0)));
      }
      let best_rate = rates.iter().find(|(m, _)| *m == bm).map(|x| x.1)?;
      let (m, rate) = rates.iter().copied().filter(|(m, _)| *m != bm).fold(None, |acc: Option<(Move, f64)>, x| match acc {
-@@ -3414,14 +4230,14 @@
+@@ -3616,14 +4138,14 @@
  }
  
  /// Play for traps when clearly worse (between these scores, in centipawns). Analysis turns it off.
@@ -1656,7 +1841,7 @@
  
  /// A self-contained node-limited search for data generation: its own TT, one thread, no
  /// personality tricks at the root beyond what the global settings say. Iterates until
-@@ -3503,6 +4319,9 @@
+@@ -3705,6 +4227,9 @@
      }
      let mut second_look = false;
      loop {
@@ -1666,7 +1851,7 @@
          let mut delta = 20;
          let (mut alpha, mut beta) = if depth >= 5 && prev.abs() < MATE_BOUND {
              (prev - delta, prev + delta)
-@@ -3550,3 +4369,123 @@
+@@ -3752,3 +4277,277 @@
          s.tt.clear();
      }
  }
@@ -1788,6 +1973,160 @@
 +        s.ponder_promoted = false;
 +        s.tid = 0;
 +        Guard(Some(s))
++    }
++}
++
++/// ChessVision 2.0.11, threaded build: AggroChess 4.7.0's side-by-side looks (`run_parallel`, `sub_search_ex(..,
++/// own_tal)`, `rescue_par`) on the helper instances of `crate::mt`. Upstream spawns `std::thread`s with 64 MB stacks;
++/// here a job goes to a parked helper (`HelperBuilder`, 2 MiB slot stacks), and the calling slot works through the same
++/// job list, so a job no helper took (none parked, or fewer than asked) runs on the calling slot: no job is ever lost.
++/// The calling slot is slot 0's search, which runs in a Worker (never on a browser's main thread); `join` waits there.
++/// Upstream copies the thread-local `PARENT_STOP` into each thread; so does `run_par` (and a helper also obeys the stop
++/// word of the slot that gave it the job, `crate::mt::OWNER`).
++#[cfg(target_feature = "atomics")]
++mod mt_par {
++    use super::*;
++
++
++    pub struct Par<T> {
++        /// one per job, in job order (`None`: not run, the search was stopped first)
++        pub results: Vec<Option<T>>,
++        /// jobs a helper ran (0: everything ran on the calling slot, i.e. nothing ran side by side)
++        pub helper_jobs: usize,
++    }
++
++    /// Runs `job(i, workers, table)` for every i in 0..n on up to `want` searches side by side: the calling slot and
++    /// `want - 1` helpers, each taking the next index when it is free (upstream `run_parallel`). `workers` is how many
++    /// actually run (1 + the helpers that took the job); `table` is the runner's own table of `tt_mb` MB, empty for each
++    /// job (made on its first job, cleared before each next one: one table per runner alive, `want x tt_mb` at most).
++    pub fn run_par<T: Send + 'static>(
++        n: usize,
++        want: usize,
++        tt_mb: usize,
++        job: Arc<dyn Fn(usize, usize, &Arc<TranspositionTable>) -> T + Send + Sync>,
++    ) -> Par<T> {
++        let want = want.min(n).max(1);
++        let results: Arc<Mutex<Vec<Option<T>>>> = Arc::new(Mutex::new((0..n).map(|_| None).collect()));
++        let cursor = Arc::new(AtomicUsize::new(0));
++        let helper_jobs = Arc::new(AtomicUsize::new(0));
++        let workers = Arc::new(AtomicUsize::new(want));
++        let work = {
++            let (results, cursor, helper_jobs, workers) = (Arc::clone(&results), Arc::clone(&cursor), Arc::clone(&helper_jobs), Arc::clone(&workers));
++            Arc::new(move |on_helper: bool| {
++                let mut tt: Option<Arc<TranspositionTable>> = None;
++                loop {
++                    let i = cursor.fetch_add(1, Ordering::Relaxed);
++                    if i >= n || crate::mt::stop_requested() {
++                        break;
++                    }
++                    let t = match tt.take() {
++                        Some(t) => {
++                            t.clear();
++                            t
++                        }
++                        None => Arc::new(TranspositionTable::new(tt_mb)),
++                    };
++                    let r = job(i, workers.load(Ordering::Relaxed), &t);
++                    tt = Some(t);
++                    results.lock().unwrap()[i] = Some(r);
++                    if on_helper {
++                        helper_jobs.fetch_add(1, Ordering::Relaxed);
++                    }
++                }
++            })
++        };
++        let ps = parent_stop();
++        let mut handles = Vec::new();
++        for _ in 1..want {
++            let w = Arc::clone(&work);
++            let ps = ps.clone();
++            let h = crate::mt::HelperBuilder::new()
++                .spawn(move || {
++                    PARENT_STOP.with(|p| *p.borrow_mut() = ps);
++                    w(true);
++                    PARENT_STOP.with(|p| *p.borrow_mut() = None);
++                })
++                .expect("failed to spawn look helper");
++            if !h.taken() {
++                // none parked (the job was dropped): the calling slot does that share
++                break;
++            }
++            handles.push(h);
++        }
++        // (a helper that started before this store used `want`: only possible when a spawn above found none parked
++        // after `helpers_free` counted one, which nothing in this engine does between the two)
++        workers.store(1 + handles.len(), Ordering::Relaxed);
++        work(false);
++        for h in handles {
++            let _ = h.join();
++        }
++        let results = std::mem::take(&mut *results.lock().unwrap());
++        Par { results, helper_jobs: helper_jobs.load(Ordering::Relaxed) }
++    }
++
++    /// `sub_search` for a look that runs side by side with others: it keeps its Tal mode to itself (upstream
++    /// `sub_search_ex(.., own_tal = true)`) instead of writing the search context's `TAL_MODE`, which every look of
++    /// the same search shares.
++    pub fn sub_search_own(tt: &Arc<TranspositionTable>, board: &Board, hist: &[u64], sac: SacParams, budget: Duration, root_only: Vec<Move>, max_depth: i32) -> Option<(i32, i32, Vec<Move>)> {
++        if budget < Duration::from_millis(10) {
++            return None;
++        }
++        let stop = Arc::new(AtomicBool::new(false));
++        let mut t = mt_scratch::acquire(Arc::clone(tt), Arc::clone(&stop), Arc::new(AtomicU64::new(0)), true);
++        t.parent_stop = parent_stop();
++        t.sac = sac;
++        t.hashes = hist.to_vec();
++        t.root_color = board.side_to_move();
++        t.start = Instant::now();
++        t.hard_limit = Some(budget);
++        t.root_only = root_only;
++        let prev = crate::mt::set_own_tal(Some(false));
++        let mut sc = 0;
++        let mut last = None;
++        for depth in 1..=max_depth {
++            t.root_depth = depth;
++            crate::mt::set_own_tal(Some(MATE_NET.load(Ordering::Relaxed) && depth > 8 && sc < TAL_MODE_BELOW.load(Ordering::Relaxed)));
++            sc = aspiration(&mut t, board, depth, sc);
++            if stop.load(Ordering::Relaxed) {
++                break;
++            }
++            last = Some((sc, depth, t.root_pv()));
++            if sc.abs() >= MATE_BOUND {
++                break;
++            }
++        }
++        crate::mt::set_own_tal(prev);
++        last
++    }
++
++    /// The rescue look side by side (upstream `rescue_par`): `quick` = every look gets that time; `None` = a look takes,
++    /// when it starts, its share of what is left up to the hard limit: `left / ceil(looks still to start / workers)`.
++    #[allow(clippy::too_many_arguments)]
++    pub fn rescue_looks(board: &Board, hist: &[u64], sac: SacParams, moves: &[Move], w: usize, quick: Option<Duration>, hard: Duration, start: Instant) -> Par<(i32, i32, Vec<Move>)> {
++        let n = moves.len();
++        let w = w.min(n).max(1);
++        let mb = RESCUE_TT_MB.load(Ordering::Relaxed).clamp(1, 1024) as usize;
++        // the tables of the looks side by side share `rescue_tt_mb` (64 MB by default), the size one thread uses, at
++        // least 8 MB each: 2.0.10's split, not upstream 4.7.0's 64 MB each (up to 256 MB in all). The memory plan
++        // (settings.js `CV.aggroMtMemoryPlan`) counts 80 MiB of look / rescue tables per searching instance; sharing 80
++        // instead of 64 was measured to raise the shared memory's peak by 16-32 MB over 2.0.10 (free-space
++        // fragmentation), 64 keeps it at 2.0.10's
++        let per = (mb / w).max(mb.min(8));
++        let (b, h, ms) = (board.clone(), hist.to_vec(), moves.to_vec());
++        let p = run_par(n, w, per, Arc::new(move |i, workers, tt| {
++            let each = quick.unwrap_or_else(|| hard.saturating_sub(start.elapsed()) / (n - i).div_ceil(workers.max(1)) as u32);
++            sub_search_own(tt, &b, &h, sac, each, vec![ms[i]], MAX_PLY as i32 - 8)
++        }));
++        Par { results: p.results.into_iter().map(|x| x.flatten()).collect(), helper_jobs: p.helper_jobs }
++    }
++
++    /// Single-move looks with a fixed time each, side by side (Tal's look's quick filter: 8 MB, depth 10; the
++    /// quiet-try scan: 4 MB, depth 12; the sizes one thread uses). One result per move, in order.
++    #[allow(clippy::too_many_arguments)]
++    pub fn looks(board: &Board, hist: &[u64], sac: SacParams, moves: &[Move], w: usize, each: Duration, tt_mb: usize, max_depth: i32) -> Vec<Option<(i32, i32, Vec<Move>)>> {
++        let (b, h, ms) = (board.clone(), hist.to_vec(), moves.to_vec());
++        let p = run_par(moves.len(), w, tt_mb, Arc::new(move |i, _, tt| sub_search_own(tt, &b, &h, sac, each, vec![ms[i]], max_depth)));
++        p.results.into_iter().map(|x| x.flatten()).collect()
 +    }
 +}
 --- a/src/eval.rs

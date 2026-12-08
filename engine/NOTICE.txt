@@ -5,11 +5,13 @@ engine/stockfish-19-asm.js  - Stockfish, GPL-3.0 (https://stockfishchess.org). S
 engine/aggro-worker.js      - worker wrapper supplied with AggroChess, GPL-3.0 (changed by ChessVision)
 engine/aggro-mt-worker.js   - 2.0.7: ChessVision's worker for the threaded AggroChess build (GPL-3.0, see LICENSE)
 
-AggroChess 4.6.1, GPL-3.0, (c) Rinarto Gibson (https://github.com/PhelRin/AggroChess)
+AggroChess 4.7.0 (until ChessVision 2.0.10: 4.6.1), GPL-3.0, (c) Rinarto Gibson (https://github.com/PhelRin/AggroChess)
 engine/aggrochess.wasm      - plain WebAssembly build
 engine/aggrochess-simd.wasm - the same engine built with simd128 (chosen when WebAssembly.validate accepts SIMD)
                               Source: engine-src/aggrochess/ in this repository (not loaded at runtime) = AggroChess
-                              v4.6.1 (commit 4d7692e955b677e7b3f6ec7a457598c2311685fe, tag v4.6.1) + the web wrapper
+                              v4.7.0 (commit 84d376adce5b1fc0a3fb3459772b7278a808262d, tag v4.7.0; until 2.0.10 v4.6.1,
+                              commit 4d7692e955b677e7b3f6ec7a457598c2311685fe, which differs only in src/search.rs's use
+                              of extra threads, uci.rs and the version) + the web wrapper
                               (src/lib.rs, src/web_clock.rs; reconstructed in 2.0.2 from the 2.0.0 binaries, see
                               engine-src/aggrochess/README.md) + ChessVision's changes (engine-src/aggrochess/upstream.diff).
                               Build: tools/build-aggrochess.sh (Rust 1.100.0, cargo --locked, wasm32-unknown-unknown;
@@ -26,9 +28,15 @@ engine/aggrochess-simd.wasm - the same engine built with simd128 (chosen when We
                               unchanged) and src/lib.rs the export push_move (one move onto the current game, used by
                               engine/aggro-mt-worker.js). Compiled-in defaults unchanged.
                               2.0.10: the B50 net in aggro.nnue (below); no source change.
-                              engine/aggrochess.wasm      sha256 93d519bb1d36e2c493565e5ef24c5bd83cf9808e2208d90399cf46a25920c917
-                              engine/aggrochess-simd.wasm sha256 e6cb73b18b71254ab19bddf74142d664bb6535bcb61eb6ef3c4a52e1f1395a11
-                              (gen2 net, after 2.0.9: 39abc452115283983d39c80a7225fbcd727da65e7cc6f2f40bf16d0a0576fbac,
+                              2.0.11: based on AggroChess v4.7.0 (above); these two builds search exactly as in 2.0.10
+                              (tests/bench-engines.js --diff identical, the depth-8 signature unchanged; built with the
+                              crate's old version number their code section is byte-identical to 2.0.10's, and the new
+                              version number only reorders functions and strings).
+                              engine/aggrochess.wasm      sha256 8bbf92a45085a955d67db19e909159b321f83131f17ca2dc0eb2370354359bfb
+                              engine/aggrochess-simd.wasm sha256 0b56e219db59be3cc7b89ec1382a78906e6a023f8f18e15ce98b846810a008f9
+                              (2.0.10: 93d519bb1d36e2c493565e5ef24c5bd83cf9808e2208d90399cf46a25920c917,
+                                       e6cb73b18b71254ab19bddf74142d664bb6535bcb61eb6ef3c4a52e1f1395a11;
+                               gen2 net, after 2.0.9: 39abc452115283983d39c80a7225fbcd727da65e7cc6f2f40bf16d0a0576fbac,
                                       a63cc585ebd345dcd77b3c2db01a5f3479fc01724d761fe2632ae55c922475d9;
                                2.0.9: bcefd28ee88784be6ea39c1457ae0f15b014ff0f4889a117689cce1a0bf150bb,
                                       553af0bcd5fcdccaff0474bc9a8a302dbbdf71727b0f32e220203f495c9b99bb;
@@ -36,7 +44,7 @@ engine/aggrochess-simd.wasm - the same engine built with simd128 (chosen when We
                                       79efdc42d4d554d544b11cc764e2ac93d021b3eb4922698a03fe6b495220db0e;
                                2.0.7: 7207bed530c6aac1dc2d6b591fe9c899f9978e1f81fc977598a981c073df967a,
                                       bf5d7821d6f02576d99229f847e434b33dd5025264c1410235bd75aec2b9053d)
-engine/aggrochess-mt-simd.wasm - 2.0.7: the same engine (AggroChess 4.6.1 + the same wrapper and changes, GPL-3.0) built for
+engine/aggrochess-mt-simd.wasm - 2.0.7: the same engine (AggroChess 4.6.1, since 2.0.11 4.7.0, + the same wrapper and changes, GPL-3.0) built for
                               threads: several instances on one shared WebAssembly.Memory (Lazy SMP helpers, ponder instances
                               on the main search's hash table). Source: the same engine-src/aggrochess/, plus src/mt.rs (written
                               for ChessVision, GPL-3.0); every change for it is behind cfg(target_feature = "atomics"), so the
@@ -55,8 +63,14 @@ engine/aggrochess-mt-simd.wasm - 2.0.7: the same engine (AggroChess 4.6.1 + the 
                               limit), thread-diverse Lazy SMP with best-thread voting, and the rescue look / Tal's look /
                               swindle tries shared out over the helpers (each bounded by the search's hard limit and its
                               stop word). Details: docs/REFERENCE.md, 2.0.9 changelog.
-                              engine/aggrochess-mt-simd.wasm sha256 53fecfdda8d277007ffd82ea6e7fa2985c58c2967d65863422dd640db895f2d9
-                              (gen2 net, after 2.0.9: 860d172bbd6ec44ab2a98348a682ff90de5b5cf90870a161370ff4ca9a66afbd;
+                              2.0.11 (threaded build only): AggroChess 4.7.0's side-by-side looks on the helpers (each
+                              look with its own Tal mode; the rescue look's quick pass too; each rescue look with its
+                              share of the time left; no swindle after a rescue look run side by side; the table sizes
+                              of 2.0.10, within the memory plan); every instance on the
+                              main instance's clock (engine/aggro-mt-worker.js). Details: engine-src/aggrochess/README.md.
+                              engine/aggrochess-mt-simd.wasm sha256 f18a4b6424d918eb33ca2b3384d08328e049e71e1df6f1317138619c23bd6267
+                              (2.0.10: 53fecfdda8d277007ffd82ea6e7fa2985c58c2967d65863422dd640db895f2d9;
+                               gen2 net, after 2.0.9: 860d172bbd6ec44ab2a98348a682ff90de5b5cf90870a161370ff4ca9a66afbd;
                                2.0.9: 494bd4e76812d09bf16918053c78326852fd06dcf72a9245ce34660e970b1ec7;
                                2.0.8: 2b9afca450641d9ddbef35d810707f6aab16806c86304f5bf12819daa08fe094; 2.0.7: 1c0878e6e2f2c39c8cc87e4cf0e4501b9381f801a5a3ce27e04b5b59a3a28187)
 

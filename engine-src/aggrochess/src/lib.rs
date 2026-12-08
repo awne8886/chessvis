@@ -1,4 +1,4 @@
-//! AggroChess 4.6.1 for the web (WebAssembly, `wasm32-unknown-unknown`), as used by ChessVision.
+//! AggroChess 4.7.0 for the web (WebAssembly, `wasm32-unknown-unknown`), as used by ChessVision.
 //!
 //! The JavaScript side (`engine/aggro-worker.js`) writes UTF-8 text into the I/O buffer (`io_ptr`, `io_size`) and
 //! passes its length; functions that answer with text write it into the same buffer and return its length.
@@ -44,7 +44,7 @@ const IO_SIZE: usize = 65536;
 pub(crate) fn record_info(s: &str) {
     if s.starts_with("info depth") {
         *LAST_INFO.lock().unwrap() = s.to_string(); #[cfg(target_feature = "atomics")] crate::mt::log_info(s);
-    }
+    } #[cfg(target_feature = "atomics")] if s.starts_with("info string") { crate::mt::log_info(s); }
 }
 
 #[no_mangle]

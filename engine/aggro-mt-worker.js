@@ -21,6 +21,15 @@ const WARM_PRIVATE_MB = 1;          // a ponder instance warms up on a private 1
 
 // layout (src/mt.rs mt_layout): [version, MAX_SLOTS, CTL address, CTL rows, BOOT_STACKS, BOOT_STACK, TLS_AREA, TLS_MAX]
 const CTL_STOP = 0, CTL_RUN = 1, CTL_PONDER = 6, CTL_SOFT_MS = 7, CTL_HARD_MS = 8;
+// 2.0.11: rows 10-11 of slot 0's control line (Layout v2) hold the main instance's performance.timeOrigin (an f64)
+const CTL_EPOCH = 10;
+// 2.0.11: what this instance adds to performance.now() so that its clock reads the main instance's. Every worker's
+// performance.now() counts from its own start, and background.js starts helpers on demand (aggroMtEnsureHelpers), so
+// a helper's clock can be seconds or minutes behind slot 0's. The engine hands helpers points in time the main search
+// took (its start, the hard limit, the swindle's deadline); the rescue look's time share (AggroChess 4.7.0) is computed
+// on the helper from the main search's start, which needs one clock. Slot 0 adds 0 (its clock is exactly
+// performance.now(), as before).
+let clockShift = 0;
 const readLayout = (ptr) => { const a = new Uint32Array(memory.buffer, ptr, 8); return { version: a[0], maxSlots: a[1], ctl: a[2], ctlRows: a[3], bootStacks: a[4], bootStack: a[5], tlsArea: a[6], tlsMax: a[7] }; };
 const word = (row, k) => (L && L.version >= 2 ? k * L.ctlRows + row : row * L.maxSlots + k);
 
@@ -98,7 +107,7 @@ function init(m) {
   if (started) return;
   started = true;
   memory = m.memory; slot = m.slot | 0; role = m.role || 'main';
-  const imports = { env: { memory, js_now: () => performance.now(), js_random: () => Math.random(), js_poll: () => 0 } };
+  const imports = { env: { memory, js_now: () => performance.now() + clockShift, js_random: () => Math.random(), js_poll: () => 0 } };
   ex = new WebAssembly.Instance(m.module, imports).exports;
   const t0 = performance.now();
   if (role === 'main') {
@@ -106,6 +115,7 @@ function init(m) {
     // linker's stack (2 MiB on atomics), whose free part mt_slot_init fills with the high-water pattern
     L = readLayout(ex.mt_layout());
     ctl = new Int32Array(memory.buffer, L.ctl, L.ctlRows * L.maxSlots);
+    if (L.version >= 2) new Float64Array(memory.buffer, L.ctl + CTL_EPOCH * 4, 1)[0] = performance.timeOrigin;
     ex.mt_slot_init(0, 0);
     ex.mt_set_role(0);
     if (Number(m.ttMb) > 0) ex.set_tt_mb(Number(m.ttMb));
@@ -116,6 +126,8 @@ function init(m) {
     L = m.layout;
     ctl = new Int32Array(memory.buffer, L.ctl, L.ctlRows * L.maxSlots);
     if (!(slot > 0 && slot < L.maxSlots)) throw new Error('bad slot ' + slot);
+    const epoch = L.version >= 2 ? new Float64Array(memory.buffer, L.ctl + CTL_EPOCH * 4, 1)[0] : 0;
+    if (epoch > 0) clockShift = performance.timeOrigin - epoch;
     if (ex.__tls_size.value > L.tlsMax || ex.__tls_align.value > 64) throw new Error('TLS block too large (' + ex.__tls_size.value + ')');
     ex.__stack_pointer.value = L.bootStacks + (slot + 1) * L.bootStack;
     ex.__wasm_init_tls(L.tlsArea + slot * L.tlsMax);
@@ -127,7 +139,7 @@ function init(m) {
   // 2.0.8: options before the warm-up and the first search (a helper uses the context of the search it works for)
   const optionsResult = role !== 'helper' && m.options ? applyOptions(m.options) : null;
   if (role === 'helper') {
-    postMessage({ type: 'ready', how: 'module', mt: true, role, slot, warmMs: 0 });
+    postMessage({ type: 'ready', how: 'module', mt: true, role, slot, warmMs: 0, clockShiftMs: clockShift });
     ex.helper_main(slot);                        // parks; never returns (the engine is shut down as a whole)
     return;
   }
@@ -140,7 +152,7 @@ function init(m) {
   ex.set_position(write(''));
   lastPos = null;
   postMessage({ type: 'ready', how: 'module', mt: true, role, slot, warmMs: Math.round(performance.now() - t0), steps: true, interruptible: true,
-    layout: L, tlsSize: ex.__tls_size.value, optionsSupported: true, options: optionsResult });
+    layout: L, tlsSize: ex.__tls_size.value, optionsSupported: true, options: optionsResult, clockShiftMs: clockShift });
 }
 
 function handle(m) {
